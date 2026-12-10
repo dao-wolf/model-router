@@ -1,0 +1,8 @@
+logs/
+scratch/
+*.jsonl
+__pycache__/
+.DS_Store
+.mypy_cache/
+.ruff_cache/
+.claude/

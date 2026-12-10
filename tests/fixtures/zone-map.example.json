@@ -1,0 +1,10 @@
+{
+  "version": 1,
+  "folders": {
+    "example-notes/shared": "public",
+    "example-notes/team": "internal",
+    "example-notes/private": "restricted"
+  },
+  "excluded_folders": ["example-notes/archive"],
+  "held_back_names": ["example-needs-review"]
+}
