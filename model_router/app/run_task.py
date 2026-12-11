@@ -1,0 +1,171 @@
+"""Use case: send one task to one model, refusing before any call and logging each call.
+
+Order: read and zone-check -> allowed models and capabilities -> readiness -> the user's go ->
+intent line -> the call -> outcome line. Nothing here names a vendor, harness or model.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+from model_router.app.ports import Approver, GoRequest, IdSource
+from model_router.domain.models import AllowedModels, ModelFailure, ModelPort, ModelReply, Usage, check_dispatch
+from model_router.domain.outcome import Outcome
+from model_router.domain.permit import PermittedAssignment, permit
+from model_router.domain.readiness import ReadinessRecord, ReadinessStore, readiness_problem
+from model_router.domain.routing import Primary, Run, Task, UseCase
+from model_router.domain.usage import CallRecord, Clock, Hasher, LogWriteError, UsageLog
+from model_router.domain.zones import PastedText, Refusal, RefusalCode, TrialText, ZonedText, ZoneSource
+
+_STOPS_LATER_RUNS = {Outcome.RATE_LIMITED: "rate-limited", Outcome.LOGIN_EXPIRED: "login-expired"}
+
+
+@dataclass(frozen=True)
+class FileRef:
+    """A file to read through the zone source."""
+
+    path: str
+
+
+@dataclass(frozen=True)
+class RunResult:
+    run_id: str
+    outcome: Outcome
+    reason_code: str
+    message: str
+    reply_text: str | None
+    log_ok: bool
+
+
+class RunTask:
+    def __init__(
+        self,
+        *,
+        zone_source: ZoneSource,
+        model: ModelPort,
+        allowed: AllowedModels,
+        log: UsageLog,
+        clock: Clock,
+        hasher: Hasher,
+        approver: Approver,
+        readiness: ReadinessStore,
+        new_id: IdSource,
+        fix_command: str,
+    ) -> None:
+        self._zones = zone_source
+        self._model = model
+        self._allowed = allowed
+        self._log = log
+        self._clock = clock
+        self._hasher = hasher
+        self._approver = approver
+        self._readiness = readiness
+        self._new_id = new_id
+        self._fix = fix_command
+
+    def execute(
+        self,
+        source: FileRef | TrialText | PastedText | ZonedText,
+        use_case: UseCase,
+        policy: Primary,
+        *,
+        require_ready: bool = True,
+    ) -> RunResult:
+        if not require_ready and not isinstance(source, TrialText):
+            raise ValueError("the readiness gate may be skipped only for the router's own trial texts")
+        run = Run(run_id=self._new_id(), task=None)  # type: ignore[arg-type]
+        self._log_ok = True
+        caps = self._model.capabilities
+        permitted: PermittedAssignment | None = None
+        try:
+            if isinstance(source, FileRef):
+                source = self._zones.read_zoned(source.path)
+            run.task = Task(use_case=use_case, source=source)
+            (assignment,) = policy.assign(run.task)
+            permitted = permit(assignment, self._model.destination)
+            check_dispatch(permitted.model, len(permitted.prompt), self._allowed, caps)
+        except Refusal as refusal:
+            return self._finish(run, permitted, policy, Outcome.REFUSED, refusal.code.value, f"refused: {refusal}")
+        version_checked: str | None = None
+        if require_ready:
+            version_checked = self._model.installed_version()
+            problem = readiness_problem(self._readiness.last(caps.runner_id), version_checked, caps, self._fix)
+            if problem is not None:
+                return self._finish(run, permitted, policy, Outcome.NOT_READY, problem.reason_code, f"{problem.reason}. Fix: {problem.fix}")
+        try:
+            go = self._approver.ask(self._go_request(permitted, policy))
+        except Refusal as refusal:
+            return self._finish(run, permitted, policy, Outcome.REFUSED, refusal.code.value, f"refused: {refusal}")
+        if not go:
+            return self._finish(run, permitted, policy, Outcome.CANCELLED, "no-go", "cancelled: no go was given")
+        if require_ready and self._model.installed_version() != version_checked:
+            # The go can wait for minutes, and a CLI can update itself meanwhile: what was checked is no longer what would run.
+            return self._finish(
+                run, permitted, policy, Outcome.NOT_READY, "version-changed",
+                f"not ready: the runner was updated while the go was being asked for. Fix: {self._fix}",
+            )
+        try:
+            self._log.append(self._record("intent", run, permitted, policy))
+        except LogWriteError:
+            return self._finish(run, permitted, policy, Outcome.REFUSED, RefusalCode.LOG_UNWRITABLE.value, "refused: the usage log cannot be written")
+        try:
+            reply = self._model.run(permitted)
+            if not isinstance(reply, ModelReply) or reply.zone is not permitted.zone:
+                return self._finish(run, permitted, policy, Outcome.VOID, "reply-invalid", "void: the reply did not carry its task's zone")
+        except ModelFailure as failure:
+            self._stop_if_needed(failure.outcome, caps.runner_id)
+            return self._finish(run, permitted, policy, failure.outcome, failure.reason_code, f"{failure.outcome.value}: {failure.reason_code or 'no reason given'}")
+        except Exception as error:  # an adapter bug is a void run, and its message (which could hold text) is dropped
+            return self._finish(run, permitted, policy, Outcome.VOID, "adapter-error", f"void: the adapter failed ({type(error).__name__})")
+        return self._finish(run, permitted, policy, Outcome.DONE, "", "done", reply=reply)
+
+    def _go_request(self, permitted: PermittedAssignment, policy: Primary) -> GoRequest:
+        destination = permitted.destination
+        task = permitted.assignment.task
+        return GoRequest(
+            vendor=destination.vendor, plan=destination.plan, data_use=destination.data_use.value,
+            runner_id=self._model.capabilities.runner_id, model=permitted.model.value, zone=permitted.zone.value,
+            text_chars=len(task.source.text), policy=policy.name, use_case=task.use_case.name,
+        )
+
+    def _stop_if_needed(self, outcome: Outcome, runner_id: str) -> None:
+        reason = _STOPS_LATER_RUNS.get(outcome)
+        if reason is None:
+            return
+        version = self._model.installed_version() or "unknown"
+        self._readiness.save(ReadinessRecord(runner_id, version, "stopped", self._clock.now(), reason))
+
+    def _record(self, phase: str, run: Run, permitted: PermittedAssignment | None, policy: Primary, reply: ModelReply | None = None) -> CallRecord:
+        task = run.task
+        text = task.source.text if task is not None and hasattr(task.source, "text") else ""
+        zone = permitted.zone.value if permitted else "none"
+        return CallRecord(
+            phase=phase,
+            run_id=run.run_id,
+            at=self._clock.now(),
+            use_case=task.use_case.name if task else "none",
+            policy=policy.name,
+            runner=self._model.capabilities.runner_id,
+            model=permitted.model.value if permitted else policy.model.value,
+            zone=zone,
+            tools_off_proof=reply.tools_off_proof if reply else "pending",
+            usage=reply.usage if reply else Usage.unknown(),
+            text_chars=len(text),
+            text_hash=self._hasher.keyed_hash(text) if text else "",
+            outcome=run.outcome.value if run.outcome else "",
+            reason_code=run.reason_code,
+            denied_tool_attempts=reply.denied_tool_attempts if reply else 0,
+        )
+
+    def _finish(
+        self, run: Run, permitted: PermittedAssignment | None, policy: Primary, outcome: Outcome, reason_code: str,
+        message: str, reply: ModelReply | None = None,
+    ) -> RunResult:
+        run.end(outcome, reason_code)
+        try:
+            self._log.append(self._record("outcome", run, permitted, policy, reply))
+        except LogWriteError:
+            self._log_ok = False
+        return RunResult(
+            run_id=run.run_id, outcome=outcome, reason_code=reason_code, message=message,
+            reply_text=reply.text if reply else None, log_ok=self._log_ok,
+        )

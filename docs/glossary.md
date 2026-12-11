@@ -17,7 +17,7 @@ The model router's domain language. Code, tests and docs use these words. Keep t
 | Run | One task's journey through the router, from check to outcome |
 | Permitted assignment | An assignment that has passed the zone check; the only thing an adapter accepts |
 | Destination | Where a call goes: vendor, plan, and whether that plan trains on input |
-| Call record | One line in the usage log: who ran what, with which settings and tokens |
+| Call record | One line in the usage log, never holding the text: who ran what, with which settings and tokens. A call writes two, an intent line before it (tokens always unknown) and an outcome line after it |
 | Allowed models | The list of models the router may use at all |
 | Runner capabilities | What one CLI can do: its models, effort levels, and which of its tools can be turned off |
 | Readiness check | A test that proves a CLI works headless, with its tools off, at the version installed, before any real run |
@@ -33,3 +33,10 @@ The model router's domain language. Code, tests and docs use these words. Keep t
 | Key | The answer key for a made-up text: its planted problems and decoys |
 | Score | What a blinded reply found against the key: hits, extras and noise |
 | Verdict | The result of a comparison under a rule written before the runs |
+| Trial text | One of the router's own made-up texts (the harmless call and the tools-off switch test); the only text without a zone that may go to an outside model |
+| Pasted text | Text with no known origin; it has no zone, so every outside model refuses it |
+| Zoned text | A text read from a file together with the zone it was given, from one read |
+| Go | The user's typed answer on the terminal, asked once per call that sends text to an outside model |
+| Readiness record | The last readiness result for one runner: ready, failed or stopped, with the version it was checked at |
+| Stopped | A runner that returned a quota or login message; it runs no more calls until the readiness check is run again |
+| Tools-off guarantee | How a runner turns its tools off: removed, denied and voided, or not at all |

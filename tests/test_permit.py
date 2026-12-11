@@ -1,0 +1,92 @@
+"""The zone check that stands between a task and any model: only it can make a PermittedAssignment."""
+import pathlib
+import re
+import unittest
+
+from model_router.domain.models import DataUse, Destination, ModelId
+from model_router.domain.permit import PermittedAssignment, permit
+from model_router.domain.routing import CODE_REVIEW, Assignment, Task
+from model_router.domain.trial_texts import TRIAL_TEXTS
+from model_router.domain.zones import PastedText, Refusal, RefusalCode, TrialText, Zone, ZonedText
+
+MODEL = ModelId("example-model-medium")
+DESTINATION = Destination(vendor="example-vendor", plan="example-plan", data_use=DataUse.UNKNOWN)
+INTERNAL_OK = Destination(vendor="example-vendor", plan="example-plan", data_use=DataUse.DOES_NOT_TRAIN, allows_internal=True)
+
+
+def assignment(source):
+    return Assignment(task=Task(use_case=CODE_REVIEW, source=source), model=MODEL)
+
+
+def refusal(source, destination=DESTINATION):
+    with_error = None
+    try:
+        permit(assignment(source), destination)
+    except Refusal as error:
+        with_error = error
+    assert with_error is not None, "expected a refusal"
+    return with_error.code
+
+
+class PermitTests(unittest.TestCase):
+    def test_public_text_is_permitted_to_any_destination(self):
+        permitted = permit(assignment(ZonedText(Zone.PUBLIC, "x")), DESTINATION)
+        self.assertIsInstance(permitted, PermittedAssignment)
+        self.assertIs(permitted.zone, Zone.PUBLIC)
+        self.assertEqual(permitted.destination, DESTINATION)
+
+    def test_restricted_text_is_refused_for_every_destination(self):
+        for destination in (DESTINATION, INTERNAL_OK):
+            self.assertIs(refusal(ZonedText(Zone.RESTRICTED, "x"), destination), RefusalCode.RESTRICTED_ZONE)
+
+    def test_internal_text_is_refused_unless_the_destination_allows_it(self):
+        self.assertIs(refusal(ZonedText(Zone.INTERNAL, "x")), RefusalCode.INTERNAL_NOT_ALLOWED)
+        self.assertIs(permit(assignment(ZonedText(Zone.INTERNAL, "x")), INTERNAL_OK).zone, Zone.INTERNAL)
+
+    def test_a_destination_allows_no_internal_text_by_default(self):
+        self.assertFalse(Destination(vendor="v", plan="p", data_use=DataUse.UNKNOWN).allows_internal)
+
+    def test_pasted_text_has_no_zone_and_is_refused(self):
+        self.assertIs(refusal(PastedText("x")), RefusalCode.NO_ZONE)
+
+    def test_one_of_the_routers_own_trial_texts_is_permitted(self):
+        name, text = next(iter(TRIAL_TEXTS.items()))
+        self.assertIs(permit(assignment(TrialText(name, text)), DESTINATION).zone, Zone.PUBLIC)
+
+    def test_a_trial_text_with_an_unknown_name_or_changed_text_is_refused(self):
+        name, text = next(iter(TRIAL_TEXTS.items()))
+        self.assertIs(refusal(TrialText("not-a-trial", text)), RefusalCode.NO_ZONE)
+        self.assertIs(refusal(TrialText(name, text + " and my secrets")), RefusalCode.NO_ZONE)
+
+    def test_an_unknown_kind_of_source_is_refused(self):
+        self.assertIs(refusal("a plain string"), RefusalCode.UNKNOWN_SOURCE)  # type: ignore[arg-type]
+
+    def test_an_unknown_destination_is_refused(self):
+        with self.assertRaises(Refusal) as caught:
+            permit(assignment(ZonedText(Zone.PUBLIC, "x")), "somewhere")  # type: ignore[arg-type]
+        self.assertIs(caught.exception.code, RefusalCode.UNKNOWN_DESTINATION)
+
+    def test_nothing_but_the_zone_check_can_make_a_permitted_assignment(self):
+        with self.assertRaises(TypeError):
+            PermittedAssignment(assignment(ZonedText(Zone.PUBLIC, "x")), DESTINATION, Zone.PUBLIC)  # type: ignore[call-arg]
+        with self.assertRaises(TypeError):
+            PermittedAssignment(assignment(ZonedText(Zone.PUBLIC, "x")), DESTINATION, Zone.PUBLIC, object())
+
+    def test_no_other_module_builds_one_or_touches_the_key(self):
+        """The key is a convention, not a lock (code in the same process could import it), so this scan is the guard."""
+        package = pathlib.Path(__file__).resolve().parent.parent / "model_router"
+        own = package / "domain" / "permit.py"
+        builds = re.compile(r"\bPermittedAssignment\(|\b_KEY\b")
+        files = sorted(package.rglob("*.py"))
+        self.assertIn(own, files)
+        hits = [path.name for path in files if path != own and builds.search(path.read_text(encoding="utf-8"))]
+        self.assertEqual(hits, [])
+
+    def test_a_permitted_assignment_hands_over_the_prompt_and_the_model(self):
+        permitted = permit(assignment(ZonedText(Zone.PUBLIC, "THE-TEXT")), DESTINATION)
+        self.assertIn("THE-TEXT", permitted.prompt)
+        self.assertEqual(permitted.model, MODEL)
+
+
+if __name__ == "__main__":
+    unittest.main()
