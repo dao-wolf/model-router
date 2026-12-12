@@ -23,6 +23,7 @@ from tests.fakes import (
     MemoryLog,
     MemoryReadiness,
     StaticZoneSource,
+    UnwritableReadiness,
     ready_record,
 )
 from tests.support import NotesTree, fixture_zone_map_dict, write
@@ -346,6 +347,54 @@ class FailureTests(unittest.TestCase):
         outcomes = [r for r in parts["log"].records if r.phase == "outcome"]
         self.assertEqual(len(outcomes), 2)
         self.assertEqual(len({r.run_id for r in outcomes}), 2)
+
+
+class AStopThatCannotBeSavedTests(unittest.TestCase):
+    """A quota message must not cost the run its one outcome, whatever happens to the readiness record (invariant 12)."""
+
+    def _run(self, failure):
+        task, parts = build(model=FakeModel(failure=failure), readiness=UnwritableReadiness(ready_record()))
+        return review(task), parts
+
+    def test_the_run_still_ends_with_its_outcome_and_logs_it(self):
+        for failure in (Outcome.RATE_LIMITED, Outcome.LOGIN_EXPIRED):
+            result, parts = self._run(failure)
+            self.assertIs(result.outcome, failure)
+            self.assertEqual([r.phase for r in parts["log"].records], ["intent", "outcome"])
+            self.assertEqual(parts["log"].records[-1].outcome, failure.value)
+
+    def test_the_user_is_told_that_later_runs_will_not_be_refused(self):
+        result, _ = self._run(Outcome.RATE_LIMITED)
+        self.assertIn("the stop could not be saved", result.message)
+        self.assertIn("later runs will not be refused", result.message)
+
+    def test_a_stop_that_is_saved_gives_no_warning(self):
+        task, _ = build(model=FakeModel(failure=Outcome.RATE_LIMITED))
+        self.assertNotIn("could not be saved", review(task).message)
+
+
+class ZoneInTheLogOfARefusalTests(unittest.TestCase):
+    """A refused text keeps its zone in the log, so the log says what was turned away."""
+
+    def test_a_text_refused_for_its_zone_is_logged_with_that_zone(self):
+        for zone in (Zone.INTERNAL, Zone.RESTRICTED):
+            task, parts = build(zone_source=StaticZoneSource(zone=zone))
+            self.assertIs(review(task).outcome, Outcome.REFUSED)
+            self.assertEqual(parts["log"].records[-1].zone, zone.value)
+
+    def test_a_text_with_no_zone_is_logged_as_none(self):
+        task, parts = build()
+        task.execute(PastedText("a made-up paste"), CODE_REVIEW, Primary(FAKE_MODEL))
+        self.assertEqual(parts["log"].records[-1].zone, "none")
+
+    def test_a_file_that_was_never_read_is_logged_as_none(self):
+        class Refusing:
+            def read_zoned(self, path):
+                raise Refusal(RefusalCode.UNMAPPED_FOLDER, "made-up")
+
+        task, parts = build(zone_source=Refusing())
+        review(task)
+        self.assertEqual(parts["log"].records[-1].zone, "none")
 
 
 class TrialTextTests(unittest.TestCase):

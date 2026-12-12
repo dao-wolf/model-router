@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from model_router.app.run_task import RunTask
 from model_router.domain.models import ModelPort
 from model_router.domain.outcome import Outcome
-from model_router.domain.readiness import ReadinessRecord, ReadinessStore
+from model_router.domain.readiness import ReadinessRecord, ReadinessStore, ReadinessWriteError
 from model_router.domain.routing import Primary, UseCase
 from model_router.domain.trial_texts import READY, SWITCH_TEST
 from model_router.domain.usage import Clock
@@ -33,9 +33,27 @@ def check_readiness(
     if version not in caps.tested_versions:
         return ReadinessReport(False, "version-untested", f"not ready: version {version} has not been tested")
 
-    def record(status: str, reason_code: str = "") -> None:
-        store.save(ReadinessRecord(caps.runner_id, version, status, clock.now(), reason_code))
+    unsaved = False
 
+    def record(status: str, reason_code: str = "") -> None:
+        nonlocal unsaved
+        try:
+            store.save(ReadinessRecord(caps.runner_id, version, status, clock.now(), reason_code))
+        except ReadinessWriteError:
+            unsaved = True
+
+    report = _live_checks(run_task, model, store, policy, version, record)
+    if unsaved:
+        return ReadinessReport(
+            False, "record-unwritable",
+            f"not ready: the result could not be saved, so an earlier record may still stand. The check itself said: {report.message}",
+        )
+    return report
+
+
+def _live_checks(run_task: RunTask, model: ModelPort, store: ReadinessStore, policy: Primary, version: str, record) -> ReadinessReport:
+    """The two live calls, on a runner of a tested version. `record` saves the result."""
+    caps = model.capabilities
     try:
         model.prepare()
     except Exception as error:

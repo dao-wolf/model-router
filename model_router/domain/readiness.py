@@ -25,12 +25,18 @@ class NotReady:
     fix: str
 
 
+class ReadinessWriteError(Exception):
+    """The readiness record could not be saved."""
+
+
 class ReadinessStore(Protocol):
     """Port: where the last readiness result is kept, outside the repo."""
 
     def last(self, runner_id: str) -> ReadinessRecord | None: ...
 
-    def save(self, record: ReadinessRecord) -> None: ...
+    def save(self, record: ReadinessRecord) -> None:
+        """Keep the record, or raise ReadinessWriteError."""
+        ...
 
 
 def readiness_problem(

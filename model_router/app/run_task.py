@@ -11,7 +11,7 @@ from model_router.app.ports import Approver, GoRequest, IdSource
 from model_router.domain.models import AllowedModels, ModelFailure, ModelPort, ModelReply, Usage, check_dispatch
 from model_router.domain.outcome import Outcome
 from model_router.domain.permit import PermittedAssignment, permit
-from model_router.domain.readiness import ReadinessRecord, ReadinessStore, readiness_problem
+from model_router.domain.readiness import ReadinessRecord, ReadinessStore, ReadinessWriteError, readiness_problem
 from model_router.domain.routing import Primary, Run, Task, UseCase
 from model_router.domain.usage import CallRecord, Clock, Hasher, LogWriteError, UsageLog
 from model_router.domain.zones import PastedText, Refusal, RefusalCode, TrialText, ZonedText, ZoneSource
@@ -112,8 +112,9 @@ class RunTask:
             if not isinstance(reply, ModelReply) or reply.zone is not permitted.zone:
                 return self._finish(run, permitted, policy, Outcome.VOID, "reply-invalid", "void: the reply did not carry its task's zone")
         except ModelFailure as failure:
-            self._stop_if_needed(failure.outcome, caps.runner_id)
-            return self._finish(run, permitted, policy, failure.outcome, failure.reason_code, f"{failure.outcome.value}: {failure.reason_code or 'no reason given'}")
+            warning = self._stop_if_needed(failure.outcome, caps.runner_id)
+            message = f"{failure.outcome.value}: {failure.reason_code or 'no reason given'}{warning}"
+            return self._finish(run, permitted, policy, failure.outcome, failure.reason_code, message)
         except Exception as error:  # an adapter bug is a void run, and its message (which could hold text) is dropped
             return self._finish(run, permitted, policy, Outcome.VOID, "adapter-error", f"void: the adapter failed ({type(error).__name__})")
         return self._finish(run, permitted, policy, Outcome.DONE, "", "done", reply=reply)
@@ -127,17 +128,28 @@ class RunTask:
             text_chars=len(task.source.text), policy=policy.name, use_case=task.use_case.name,
         )
 
-    def _stop_if_needed(self, outcome: Outcome, runner_id: str) -> None:
+    def _stop_if_needed(self, outcome: Outcome, runner_id: str) -> str:
+        """Mark the runner stopped. Returns a warning for the user if that could not be saved, else nothing:
+        the run has already made its call, so it must still end in its outcome."""
         reason = _STOPS_LATER_RUNS.get(outcome)
         if reason is None:
-            return
+            return ""
         version = self._model.installed_version() or "unknown"
-        self._readiness.save(ReadinessRecord(runner_id, version, "stopped", self._clock.now(), reason))
+        try:
+            self._readiness.save(ReadinessRecord(runner_id, version, "stopped", self._clock.now(), reason))
+        except ReadinessWriteError:
+            return ". Warning: the stop could not be saved, so later runs will not be refused. Send nothing more until the readiness record can be written"
+        return ""
 
     def _record(self, phase: str, run: Run, permitted: PermittedAssignment | None, policy: Primary, reply: ModelReply | None = None) -> CallRecord:
         task = run.task
         text = task.source.text if task is not None and hasattr(task.source, "text") else ""
-        zone = permitted.zone.value if permitted else "none"
+        if permitted is not None:
+            zone = permitted.zone.value
+        elif task is not None and isinstance(task.source, ZonedText):
+            zone = task.source.zone.value  # refused before any permit: still say what was turned away
+        else:
+            zone = "none"
         return CallRecord(
             phase=phase,
             run_id=run.run_id,

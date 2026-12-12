@@ -9,7 +9,7 @@ from model_router.domain.models import (
     ToolsOffGuarantee,
     Usage,
 )
-from model_router.domain.readiness import ReadinessRecord
+from model_router.domain.readiness import ReadinessRecord, ReadinessWriteError
 from model_router.domain.usage import LogWriteError
 from model_router.domain.zones import Zone, ZonedText
 
@@ -106,6 +106,13 @@ class MemoryReadiness:
 
     def save(self, record):
         self.record = record
+
+
+class UnwritableReadiness(MemoryReadiness):
+    """A store that reads its record but cannot save, as with a full disk."""
+
+    def save(self, record):
+        raise ReadinessWriteError("made-up write failure")
 
 
 def ready_record(version=FAKE_VERSION, runner_id="fake-runner"):

@@ -9,6 +9,7 @@ from model_router.domain.readiness import readiness_problem
 from model_router.domain.routing import Primary
 from tests.fakes import (
     FAKE_MODEL, FakeApprover, FakeClock, FakeHasher, FakeModel, MemoryLog, MemoryReadiness, StaticZoneSource,
+    UnwritableReadiness,
 )
 
 FIX = "model-router doctor"
@@ -137,6 +138,20 @@ class DoctorTests(unittest.TestCase):
         self.assertEqual(store.record.status, "failed")
         problem = readiness_problem(store.record, "9.9.9", FakeModel.capabilities, FIX)
         self.assertEqual(problem.reason_code, "check-failed")
+
+    def test_a_check_that_cannot_save_its_result_is_not_ready(self):
+        report, _, _ = check(SequencedModel(["ready", "no tools"]), readiness=UnwritableReadiness(None))
+        self.assertFalse(report.ready)
+        self.assertEqual(report.reason_code, "record-unwritable")
+        self.assertIn("could not be saved", report.message)
+
+    def test_a_quota_message_during_a_check_that_cannot_save_is_reported_not_raised(self):
+        model = SequencedModel(["ready"], failure=Outcome.RATE_LIMITED)
+        report, _, _ = check(model, readiness=UnwritableReadiness(None))
+        self.assertFalse(report.ready)
+        self.assertIn("rate-limited", report.message)
+        self.assertIn("could not be saved", report.message)
+        self.assertEqual(len(model.calls), 1)
 
 
 if __name__ == "__main__":

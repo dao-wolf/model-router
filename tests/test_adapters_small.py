@@ -13,7 +13,7 @@ from model_router.adapters.terminal_go import TerminalGo
 from model_router.adapters.usage_jsonl import JsonlUsageLog
 from model_router.app.ports import GoRequest
 from model_router.domain.models import Usage
-from model_router.domain.readiness import ReadinessRecord
+from model_router.domain.readiness import ReadinessRecord, ReadinessWriteError
 from model_router.domain.usage import CallRecord, LogWriteError
 from model_router.domain.zones import Refusal, RefusalCode
 
@@ -145,6 +145,12 @@ class ReadinessStoreTests(TempDirCase):
         path = self.dir / "readiness.json"
         JsonReadinessStore(path).save(ReadinessRecord("a", "1", "ready", "t"))
         self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o600)
+
+    def test_a_record_that_cannot_be_written_raises_the_domain_error(self):
+        blocker = self.dir / "not-a-folder"
+        blocker.write_text("x")
+        with self.assertRaises(ReadinessWriteError):
+            JsonReadinessStore(blocker / "readiness.json").save(ReadinessRecord("a", "1", "stopped", "t", "rate-limited"))
 
     def test_a_store_inside_the_repository_is_refused(self):
         with self.assertRaises(Refusal):

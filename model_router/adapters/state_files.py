@@ -11,7 +11,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from model_router.adapters.private_files import make_private_dir, refuse_inside_repo
-from model_router.domain.readiness import ReadinessRecord
+from model_router.domain.readiness import ReadinessRecord, ReadinessWriteError
 from model_router.domain.zones import Refusal, RefusalCode
 
 MIN_KEY_BYTES = 16
@@ -67,6 +67,12 @@ class JsonReadinessStore:
         return ReadinessRecord(**{name: raw[name] for name in fields})
 
     def save(self, record: ReadinessRecord) -> None:
+        try:
+            self._write(record)
+        except OSError:
+            raise ReadinessWriteError("the readiness record cannot be written") from None
+
+    def _write(self, record: ReadinessRecord) -> None:
         data = self._load()
         data[record.runner_id] = {
             "runner_id": record.runner_id, "version": record.version, "status": record.status,
