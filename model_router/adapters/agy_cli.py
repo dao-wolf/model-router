@@ -51,7 +51,7 @@ class AgyCli:
         models=frozenset({HYDROGEN}),
         effort_levels=frozenset({"medium"}),
         tools_off=ToolsOffGuarantee.DENIED_AND_VOIDED,
-        tested_versions=frozenset({"1.5.25", "1.5.28"}),
+        tested_versions=frozenset({"1.5.25", "1.5.28", "1.5.30"}),
         max_input_chars=100_000,
     )
 

@@ -67,6 +67,11 @@ class PortShapeTests(AdapterCase):
         self.assertEqual(self.adapter().installed_version(), "2.0.1")
         self.assertFalse((self.bin / "last-call.json").exists())
 
+    def test_the_version_tried_live_on_13_december_2026_is_tested(self):
+        self.behave(version_out="1.5.30\n")
+        adapter = self.adapter()
+        self.assertIn(adapter.installed_version(), adapter.capabilities.tested_versions)
+
     def test_a_missing_or_broken_binary_has_no_version(self):
         missing = AgyCli(binary=str(self.dir / "nope"), scratch=self.scratch, environ=dict(os.environ))
         self.assertIsNone(missing.installed_version())

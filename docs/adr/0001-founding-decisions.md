@@ -1,8 +1,11 @@
 # ADR 0001: Founding decisions for the model router
 
-**Status: accepted. Revision 5, 10 Dec 2026 (UTC): slice 1 built.** The zone map is configuration passed in at run time, never stored in this repo (decisions 5 and 10).
+**Status: accepted. Revision 6, 13 Dec 2026 (UTC): `agy` 1.5.30 added to the tested versions.** The zone map is configuration passed in at run time, never stored in this repo (decisions 5 and 10).
 
-Revision 5 changes, each found while building slice 1:
+Revision 6 change:
+- `agy` 1.5.30 is on the tested list after a live readiness check (recorded in [`docs/evidence/agy-live-run-2026-12-13.md`](../evidence/agy-live-run-2026-12-13.md)). Text below that names 1.5.25 and 1.5.28 records the 10 Dec 2026 runs.
+
+Revision 5 changes, each found while building slice 1 (10 Dec 2026):
 - `ZoneSource` reads the file and returns its text with its zone from one read (`read_zoned`), so a file cannot change between the check and the send.
 - A runner that can only deny its tools, not remove them, may still satisfy decision 6: see "Tools off, for a runner that can only deny" below.
 - The readiness record has three states: `ready`, `failed` and `stopped` (a quota or login message was seen).
