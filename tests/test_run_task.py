@@ -84,6 +84,11 @@ class InternalTextTests(unittest.TestCase):
         self.assertNotIn("HELD-BACK-TERM", result.message)
         self.assertNotIn("HELD-BACK-TERM", repr(parts["log"].records))
 
+    def test_a_key_or_token_shape_refuses_before_the_go(self):
+        result, parts, _ = self.internal(screen=FakeScreen(secrets=1))
+        self.assertEqual((result.outcome, result.reason_code), (Outcome.REFUSED, "secret-found"))
+        self.assertEqual((parts["approver"].requests, parts["model"].calls), ([], []))
+
     def test_internal_text_with_no_deny_list_is_refused_before_the_go(self):
         result, parts, _ = self.internal(screen=None)
         self.assertEqual((result.outcome, result.reason_code), (Outcome.REFUSED, "no-deny-list"))

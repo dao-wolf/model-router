@@ -57,6 +57,7 @@ class RefusalCode(Enum):
     BAD_POLICY = "bad-policy"
     CONFIG_INVALID = "config-invalid"
     DENY_LIST_HIT = "deny-list-hit"
+    SECRET_FOUND = "secret-found"
     NO_DENY_LIST = "no-deny-list"
 
 
@@ -221,10 +222,17 @@ class PastedText:
 
 
 class DenyListScreen(Protocol):
-    """Port: how many terms of the user's private deny-list a text holds. Never which: no term is returned, shown or
-    logged. Raises Refusal(NO_DENY_LIST) when there is no list it can use."""
+    """Port: the privacy checks an internal text must pass before it goes. Each answer is a count, never what matched:
+    nothing found is returned, shown or logged."""
 
-    def hits(self, text: str) -> int: ...
+    def hits(self, text: str) -> int:
+        """How many terms of the user's private deny-list the text holds. Raises Refusal(NO_DENY_LIST) when there is
+        no list it can use."""
+        ...
+
+    def secrets(self, text: str) -> int:
+        """How many key or token shapes the text holds, as the privacy gate finds them. Needs no deny-list."""
+        ...
 
 
 class ZoneSource(Protocol):

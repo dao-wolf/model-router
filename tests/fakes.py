@@ -140,16 +140,22 @@ def ready_record(version=FAKE_VERSION, runner_id="fake-runner", model=FAKE_MODEL
 class FakeScreen:
     """A deny-list screen that gives a set answer, and remembers each text it was shown."""
 
-    def __init__(self, hits=0, raises=None):
+    def __init__(self, hits=0, raises=None, secrets=0):
         self.answer = hits
-        self.raises = raises
+        self.secret_answer = secrets
+        self.raises = raises  # for the deny-list only: the secret check needs no list
         self.seen = []
+        self.secrets_seen = []
 
     def hits(self, text):
         self.seen.append(text)
         if self.raises is not None:
             raise self.raises
         return self.answer
+
+    def secrets(self, text):
+        self.secrets_seen.append(text)
+        return self.secret_answer
 
 
 class StaticZoneSource:

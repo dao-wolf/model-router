@@ -1,7 +1,8 @@
-"""Adapter for the DenyListScreen port: the user's private deny-list, matched the way the privacy gate matches it.
+"""Adapter for the DenyListScreen port: the user's private deny-list, matched the way the privacy gate matches it, and
+the gate's own secret checks (key and token shapes).
 
-The matching rule lives in one place, `scripts/privacy_gate.py`; this adapter loads that file rather than copy it. It
-says how many terms a text holds, never which, and it reads the list afresh on each check.
+The rules live in one place, `scripts/privacy_gate.py`; this adapter loads that file rather than copy it. It says how
+many matched, never what, and it reads the list afresh on each check.
 """
 from __future__ import annotations
 
@@ -59,3 +60,9 @@ class DenyListFile:
         if not terms:
             raise Refusal(RefusalCode.NO_DENY_LIST, "your private deny-list holds no terms, so it would check nothing")
         return sum(1 for term in terms if term.pattern.search(text))
+
+    def secrets(self, text: str) -> int:
+        """Key and token shapes, counted as the gate reports them: once per line and kind. Emails and home paths,
+        which the gate also flags, are not counted here."""
+        gate = _gate()
+        return sum(1 for line in text.split("\n") for label in gate.generic_labels(line) if label.startswith("secret:"))

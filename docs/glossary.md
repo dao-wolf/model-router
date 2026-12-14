@@ -10,7 +10,7 @@ The model router's domain language. Code, tests and docs use these words. Keep t
 | Assignment | One task given to one model |
 | Zone | public, internal or restricted, from the zone map |
 | Held-back name | A folder or file name (for example one marking material awaiting review) that makes any path containing it refused, whatever the zone map says |
-| Deny-list screen | The check of an internal text against the user's private deny-list (`DenyListScreen`), with the privacy gate's matching. It says how many terms matched, never which; any hit refuses the text |
+| Deny-list screen | The checks an internal text must pass before it goes (`DenyListScreen`): the privacy gate's key and token shapes, then the user's private deny-list, with the gate's own code. It says how many matched, never what; any match refuses the text |
 | Internal-text setting | The user's `internal-text.json`: which runners may take internal text, and where the deny-list is. No file means none |
 | Zone map | The configured table from folders to zones, with its excluded folders and held-back names; passed in by configuration, never stored in this repo |
 | Refusal | The decision that a task may not go to a destination |

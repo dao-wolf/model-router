@@ -120,7 +120,28 @@ class InternalTextTests(unittest.TestCase):
         self.assertIs(permit(assignment(ZonedText(Zone.PUBLIC, "x")), INTERNAL_OK, screen).zone, Zone.PUBLIC)
         self.assertIs(refusal(ZonedText(Zone.RESTRICTED, "x"), INTERNAL_OK, screen), RefusalCode.RESTRICTED_ZONE)
         self.assertIs(refusal(ZonedText(Zone.INTERNAL, "x"), DESTINATION, screen), RefusalCode.INTERNAL_NOT_ALLOWED)
-        self.assertEqual(screen.seen, [])
+        self.assertEqual((screen.seen, screen.secrets_seen), ([], []))
+
+    def test_a_key_or_token_shape_refuses_internal_text_without_showing_it(self):
+        screen = FakeScreen(secrets=2)
+        with self.assertRaises(Refusal) as caught:
+            permit(assignment(ZonedText(Zone.INTERNAL, "token SECRET-LIKE-TEXT")), INTERNAL_OK, screen)
+        self.assertIs(caught.exception.code, RefusalCode.SECRET_FOUND)
+        self.assertIn("2 key or token shapes", str(caught.exception))
+        self.assertNotIn("SECRET-LIKE-TEXT", str(caught.exception))
+        self.assertEqual(len(screen.secrets_seen), 1)
+        self.assertIn("SECRET-LIKE-TEXT", screen.secrets_seen[0], "the whole prompt is checked")
+
+    def test_the_secret_check_runs_on_every_internal_text_and_needs_no_deny_list(self):
+        screen = FakeScreen()
+        permit(assignment(ZonedText(Zone.INTERNAL, "x")), INTERNAL_OK, screen)
+        self.assertEqual(len(screen.secrets_seen), 1)
+        no_list = FakeScreen(secrets=1, raises=Refusal(RefusalCode.NO_DENY_LIST, "made-up: no list"))
+        self.assertIs(refusal(ZonedText(Zone.INTERNAL, "x"), INTERNAL_OK, no_list), RefusalCode.SECRET_FOUND)
+
+    def test_a_secret_check_that_cannot_answer_refuses(self):
+        for answer in (None, -1, "0", 0.0, True, False):
+            self.assertIs(refusal(ZonedText(Zone.INTERNAL, "x"), INTERNAL_OK, FakeScreen(secrets=answer)), RefusalCode.NO_DENY_LIST, answer)
 
 
 if __name__ == "__main__":

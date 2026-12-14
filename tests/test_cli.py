@@ -206,6 +206,17 @@ class InternalTextCliTests(CliCase):
         self.assertNotIn(self.TERM, self.log_text())
         self.assertEqual(json.loads(self.log_text().splitlines()[-1])["zone"], "internal")
 
+    def test_a_key_or_token_shape_in_internal_text_is_refused_before_the_go(self):
+        token = "ghp_" + "b" * 36  # built at run time, so this file holds no secret shape
+        write(self.internal, f"internal change\ntoken = {token}\n")
+        self.allow()
+        code, out, err, sent = self.review_internal()
+        self.assertEqual((code, out, sent), (2, "", 0))
+        self.assertIn("secret-found", err)
+        self.assertNotIn("Type go", err)
+        self.assertNotIn(token, err)
+        self.assertNotIn(token, self.log_text())
+
     def test_with_the_setting_on_but_no_deny_list_it_is_refused(self):
         self.allow(terms=None)
         code, _, err, sent = self.review_internal()

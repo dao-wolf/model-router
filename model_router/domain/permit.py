@@ -47,21 +47,30 @@ def _zone_of(source: object) -> Zone:
     raise Refusal(RefusalCode.UNKNOWN_SOURCE, "the source is of an unknown kind")
 
 
+def _count(answer: object, check: str) -> int:
+    if type(answer) is not int or answer < 0:
+        raise Refusal(RefusalCode.NO_DENY_LIST, f"the {check} check gave no usable answer")
+    return answer
+
+
 def _screen(prompt: str, screen: DenyListScreen | None) -> None:
-    """Internal text goes only after the user's private deny-list finds none of its terms in what would be sent."""
+    """Internal text goes only when what would be sent holds no key or token shape and none of the user's private
+    deny-list terms. The secret check comes first: it needs no list."""
     if screen is None:
         raise Refusal(RefusalCode.NO_DENY_LIST, "internal text is checked against your private deny-list first, and none is set up")
-    found = screen.hits(prompt)
-    if type(found) is not int or found < 0:
-        raise Refusal(RefusalCode.NO_DENY_LIST, "the deny-list check gave no usable answer")
+    shapes = _count(screen.secrets(prompt), "secret")
+    if shapes:
+        kind = "shape" if shapes == 1 else "shapes"
+        raise Refusal(RefusalCode.SECRET_FOUND, f"the text holds {shapes} key or token {kind}, so it was not sent")
+    found = _count(screen.hits(prompt), "deny-list")
     if found:
         terms = "term" if found == 1 else "terms"
         raise Refusal(RefusalCode.DENY_LIST_HIT, f"the text holds {found} {terms} from your private deny-list, so it was not sent")
 
 
 def permit(assignment: Assignment, destination: Destination, screen: DenyListScreen | None = None) -> PermittedAssignment:
-    """Deny by default: public text may go; internal text only where the destination allows it and the deny-list
-    `screen` finds nothing; restricted text never."""
+    """Deny by default: public text may go; internal text only where the destination allows it and the `screen` finds
+    no key or token shape and no deny-list term; restricted text never."""
     if not isinstance(destination, Destination):
         raise Refusal(RefusalCode.UNKNOWN_DESTINATION, "the destination is not a known kind")
     zone = _zone_of(assignment.task.source)

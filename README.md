@@ -6,7 +6,7 @@ Status: slice 3. One command sends one text file (public, or internal where you 
 
 ## Rules
 - Built for one person's own use. Each CLI adapter runs the vendor's official, unmodified command-line tool on the user's own login (a local-model or gateway adapter, when built, follows its own rules). The code is licensed under Apache-2.0 (see [LICENSE](LICENSE)); the licence covers this code only, not the vendors' tools or terms, so read [`docs/terms-note.md`](docs/terms-note.md). The router never reads, stores or passes on a login token, no credential variable enters a tool's environment, and no keys go in this repo.
-- Deny by default: only text from a public zone, or a made-up trial text, may go to an outside model. Internal text may go only to a runner your own `internal-text.json` lists, and only after your private deny-list finds none of its terms; the default allows none. Restricted text never goes. See ADR decision 5 and open question 1.
+- Deny by default: only text from a public zone, or a made-up trial text, may go to an outside model. Internal text may go only to a runner your own `internal-text.json` lists, and only when it holds no key or token shape and none of your private deny-list terms; the default allows none. Restricted text never goes. See ADR decision 5 and open question 1.
 - Every call that sends text to an outside model needs the user's typed go on a terminal: one go per call, or one go for a `doctor` list after every call in it is shown. An approval made in advance, for unattended use, is designed but not built (ADR open question 3).
 - Your zone map, logs and settings stay outside this repo and are passed in by configuration. `tests/fixtures/zone-map.example.json` is made up.
 
@@ -43,7 +43,7 @@ To let `agy` review files from private repos:
 1. Add a folder to your zone map as internal, for example `"internal": "internal"` under `folders`, and copy the files there.
 2. Create `internal-text.json` in your configuration folder: `{"version": 1, "runners": ["agy"], "denylist": "/absolute/path/to/privacy-denylist.txt"}`. Without `"denylist"`, the router looks where the privacy gate does (`MR_PRIVACY_DENYLIST`, then `~/.config/model-router/privacy-denylist.txt`).
 
-Before an internal file is sent, the router checks it against that deny-list with the privacy gate's own matching. Any hit, or a missing or empty list, refuses it before the go; the message says how many terms matched, never which, and no term is logged. The go screen shows `zone : internal`. Deleting `internal-text.json` turns it off again.
+Before an internal file is sent, the router runs two of the privacy gate's own checks on it: its secret shapes (AWS access key ids, GitHub tokens, private-key headers) and that deny-list. Any match, or a missing or empty list, refuses it before the go; the message says how many matched, never what, and nothing matched is logged. Emails and home paths are not checked here. The go screen shows `zone : internal`. Deleting `internal-text.json` turns it off again.
 
 ## Tests
 ```bash

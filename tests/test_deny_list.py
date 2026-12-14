@@ -62,6 +62,31 @@ class DenyListFileTests(unittest.TestCase):
             self.assertNotIn("Sam", str(self.refused(DenyListFile(self.path))))
 
 
+class SecretShapeTests(unittest.TestCase):
+    """Built at run time, as the privacy gate's own tests do, so this file holds no secret shape."""
+
+    AWS = "AKIA" + "A" * 16
+    GITHUB = "ghp_" + "a" * 36
+    KEY = "-----BEGIN " + "RSA PRIVATE" + " KEY-----"
+
+    def setUp(self):
+        self.screen = DenyListFile(pathlib.Path("/example-missing-list.txt"))  # the secret check needs no list
+
+    def test_it_counts_the_privacy_gates_secret_shapes(self):
+        self.assertEqual(self.screen.secrets("a made-up diff\nwith two lines\n"), 0)
+        self.assertEqual(self.screen.secrets(f"key = {self.AWS}\ntoken = {self.GITHUB}\n{self.KEY}\n"), 3)
+
+    def test_it_counts_as_the_gate_reports_once_per_line_and_kind(self):
+        self.assertEqual(self.screen.secrets(f"{self.AWS} and again {self.AWS}"), 1)
+        self.assertEqual(self.screen.secrets(f"{self.AWS}\n{self.AWS}"), 2)
+
+    def test_emails_and_home_paths_are_not_counted_here(self):
+        self.assertEqual(self.screen.secrets("write to someone" + "@" + "example.org about /Users/" + "someone/notes"), 0)
+
+    def test_it_answers_with_a_number_only(self):
+        self.assertIs(type(self.screen.secrets(self.AWS)), int)
+
+
 class DefaultPathTests(unittest.TestCase):
     def test_it_follows_the_privacy_gate_the_variable_first_then_the_default_under_home(self):
         self.assertEqual(default_denylist({"MR_PRIVACY_DENYLIST": "/example-list.txt", "HOME": "/example-home"}),
