@@ -36,6 +36,7 @@ class CallRecord:
     policy: str
     runner: str
     model: str
+    effort: str
     zone: str
     tools_off_proof: str
     usage: Usage
@@ -48,7 +49,7 @@ class CallRecord:
     def __post_init__(self) -> None:
         if self.phase not in _PHASES:
             raise ValueError("phase is intent or outcome")
-        for name in ("run_id", "at", "use_case", "policy", "runner", "model", "zone", "tools_off_proof"):
+        for name in ("run_id", "at", "use_case", "policy", "runner", "model", "effort", "zone", "tools_off_proof"):
             _plain(name, getattr(self, name), required=True)
         for name in ("text_hash", "outcome", "reason_code"):
             _plain(name, getattr(self, name))
@@ -59,7 +60,7 @@ class CallRecord:
         return json.dumps(
             {
                 "phase": self.phase, "run_id": self.run_id, "at": self.at, "use_case": self.use_case,
-                "policy": self.policy, "runner": self.runner, "model": self.model, "zone": self.zone,
+                "policy": self.policy, "runner": self.runner, "model": self.model, "effort": self.effort, "zone": self.zone,
                 "tools_off_proof": self.tools_off_proof, "usage": self.usage.as_record(),
                 "text_chars": self.text_chars, "text_hash": self.text_hash, "outcome": self.outcome,
                 "reason_code": self.reason_code, "denied_tool_attempts": self.denied_tool_attempts,

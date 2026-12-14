@@ -4,7 +4,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, field
 
-from model_router.domain.models import ModelId
+from model_router.domain.models import Effort, ModelId
 from model_router.domain.outcome import Outcome
 from model_router.domain.zones import PastedText, Refusal, RefusalCode, TrialText, ZonedText
 
@@ -45,10 +45,11 @@ class Task:
 
 @dataclass(frozen=True)
 class Assignment:
-    """One task given to one model."""
+    """One task given to one model, at one effort level."""
 
     task: Task
     model: ModelId
+    effort: Effort = Effort.MEDIUM
 
 
 @dataclass(frozen=True)
@@ -57,6 +58,7 @@ class Primary:
 
     model: ModelId
     fallback: tuple[ModelId, ...] = ()
+    effort: Effort = Effort.MEDIUM
     name: str = field(default="primary", init=False)
 
     def __post_init__(self) -> None:
@@ -64,7 +66,7 @@ class Primary:
             raise Refusal(RefusalCode.BAD_POLICY, "a fallback list waits for a later slice")
 
     def assign(self, task: Task) -> tuple[Assignment, ...]:
-        return (Assignment(task=task, model=self.model),)
+        return (Assignment(task=task, model=self.model, effort=self.effort),)
 
 
 class RunAlreadyEnded(Exception):

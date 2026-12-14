@@ -9,7 +9,7 @@ from model_router.domain.usage import CallRecord
 def record(**changes):
     values = dict(
         phase="intent", run_id="r1", at="2026-12-10T20:00:00Z", use_case="code-review", policy="primary",
-        runner="example-runner", model="example-model-medium", zone="public",
+        runner="example-runner", model="example-model-medium", effort="medium", zone="public",
         tools_off_proof="example-proof", usage=Usage.unknown(), text_chars=12, text_hash="ab12", outcome="",
         reason_code="", denied_tool_attempts=0,
     )
@@ -23,7 +23,7 @@ class CallRecordTests(unittest.TestCase):
         self.assertNotIn("\n", line)
         self.assertEqual(
             set(json.loads(line)),
-            {"phase", "run_id", "at", "use_case", "policy", "runner", "model", "zone", "tools_off_proof", "usage",
+            {"phase", "run_id", "at", "use_case", "policy", "runner", "model", "effort", "zone", "tools_off_proof", "usage",
              "text_chars", "text_hash", "outcome", "reason_code", "denied_tool_attempts"},
         )
 

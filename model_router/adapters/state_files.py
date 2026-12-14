@@ -7,11 +7,12 @@ import json
 import os
 import secrets
 import tempfile
+from dataclasses import asdict
 from datetime import datetime, timezone
 from pathlib import Path
 
 from model_router.adapters.private_files import make_private_dir, refuse_inside_repo
-from model_router.domain.readiness import ReadinessRecord, ReadinessWriteError
+from model_router.domain.readiness import ReadinessRecord, ReadinessWriteError, RunnerReadiness
 from model_router.domain.zones import Refusal, RefusalCode
 
 MIN_KEY_BYTES = 16
@@ -45,7 +46,8 @@ class KeyedHasher:
 
 
 class JsonReadinessStore:
-    """One JSON file with the last readiness result per runner. A damaged file means no record, never ready."""
+    """One JSON file with, per runner, a stop if one stands and the last result per model and effort. A damaged file
+    means no record, never ready."""
 
     def __init__(self, path: Path | str) -> None:
         self._path = refuse_inside_repo(path, RefusalCode.LOG_UNWRITABLE, "readiness record")
@@ -57,14 +59,33 @@ class JsonReadinessStore:
             return {}
         return data if isinstance(data, dict) else {}
 
-    def last(self, runner_id: str) -> ReadinessRecord | None:
-        raw = self._load().get(runner_id)
+    def last(self, runner_id: str, model: str, effort: str) -> ReadinessRecord | None:
+        return self._state(self._load(), runner_id).last(model, effort)
+
+    @staticmethod
+    def _record(raw: object) -> ReadinessRecord | None:
         if not isinstance(raw, dict):
             return None
-        fields = ("runner_id", "version", "status", "checked_at", "reason_code")
-        if not all(isinstance(raw.get(name), str) for name in fields):
+        values = {name: raw.get(name) for name in ("runner_id", "version", "status", "checked_at", "reason_code")}
+        values["model"] = raw.get("model", "")
+        values["effort"] = raw.get("effort", "")
+        if not all(isinstance(value, str) for value in values.values()):
             return None
-        return ReadinessRecord(**{name: raw[name] for name in fields})
+        return ReadinessRecord(**values)
+
+    def _state(self, data: dict, runner_id: str) -> RunnerReadiness:
+        raw = data.get(runner_id)
+        if not isinstance(raw, dict):
+            return RunnerReadiness()
+        if "status" in raw:  # written before checks were kept per model and effort: a stop still counts, a pass names none
+            old = self._record(raw)
+            return RunnerReadiness(stop=old if old and old.status == "stopped" else None)
+        stop = self._record(raw.get("stop"))
+        if stop is None and raw.get("stop") is not None:
+            return RunnerReadiness()  # a stop that cannot be read may still stand: pass nothing
+        listed = raw.get("checks")
+        records = [self._record(item) for item in listed] if isinstance(listed, list) else []
+        return RunnerReadiness(stop=stop, checks={(r.model, r.effort): r for r in records if r is not None})
 
     def save(self, record: ReadinessRecord) -> None:
         try:
@@ -74,9 +95,10 @@ class JsonReadinessStore:
 
     def _write(self, record: ReadinessRecord) -> None:
         data = self._load()
+        state = self._state(data, record.runner_id).with_result(record)
         data[record.runner_id] = {
-            "runner_id": record.runner_id, "version": record.version, "status": record.status,
-            "checked_at": record.checked_at, "reason_code": record.reason_code,
+            "stop": asdict(state.stop) if state.stop else None,
+            "checks": [asdict(item) for item in state.checks.values()],
         }
         make_private_dir(self._path.parent)
         fd, temp = tempfile.mkstemp(dir=self._path.parent, prefix=".readiness-")

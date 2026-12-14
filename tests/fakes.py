@@ -2,6 +2,7 @@
 from model_router.domain.models import (
     DataUse,
     Destination,
+    Effort,
     ModelFailure,
     ModelId,
     ModelReply,
@@ -9,11 +10,12 @@ from model_router.domain.models import (
     ToolsOffGuarantee,
     Usage,
 )
-from model_router.domain.readiness import ReadinessRecord, ReadinessWriteError
+from model_router.domain.readiness import ReadinessRecord, ReadinessWriteError, RunnerReadiness
 from model_router.domain.usage import LogWriteError
 from model_router.domain.zones import Zone, ZonedText
 
 FAKE_MODEL = ModelId("fake-model-small")
+FAKE_OTHER = ModelId("fake-model-large")
 FAKE_VERSION = "9.9.9"
 
 
@@ -23,19 +25,19 @@ class FakeModel:
     destination = Destination(vendor="fake-vendor", plan="fake-plan", data_use=DataUse.DOES_NOT_TRAIN)
     capabilities = RunnerCapabilities(
         runner_id="fake-runner",
-        models=frozenset({FAKE_MODEL}),
-        effort_levels=frozenset({"low"}),
+        models={FAKE_MODEL: frozenset({Effort.LOW, Effort.MEDIUM}), FAKE_OTHER: frozenset({Effort.MEDIUM, Effort.HIGH})},
         tools_off=ToolsOffGuarantee.REMOVED,
         tested_versions=frozenset({FAKE_VERSION}),
         max_input_chars=10_000,
     )
 
-    def __init__(self, reply_text="1. line 3: a made-up defect", failure=None, version=FAKE_VERSION, raises=None, zone=None):
+    def __init__(self, reply_text="1. line 3: a made-up defect", failure=None, version=FAKE_VERSION, raises=None, zone=None, denied=0):
         self.reply_text = reply_text
         self.failure = failure
         self.version = version
         self.raises = raises
         self.zone = zone
+        self.denied = denied
         self.calls = []
         self.prepared = 0
 
@@ -57,6 +59,7 @@ class FakeModel:
             model=permitted.model,
             usage=Usage(10, 5, 15),
             tools_off_proof="fake-proof",
+            denied_tool_attempts=self.denied,
         )
 
 
@@ -89,6 +92,13 @@ class FakeApprover:
         self.answer = answer
         self.raises = raises
         self.requests = []
+        self.batches = []
+
+    def ask_many(self, requests):
+        self.batches.append(list(requests))
+        if self.raises is not None:
+            raise self.raises
+        return self.answer
 
     def ask(self, request):
         self.requests.append(request)
@@ -99,13 +109,20 @@ class FakeApprover:
 
 class MemoryReadiness:
     def __init__(self, record=None):
-        self.record = record
+        self.record = None  # the last result saved, for tests to look at
+        self._states = {}
+        if record is not None:
+            self._keep(record)
 
-    def last(self, runner_id):
-        return self.record if self.record and self.record.runner_id == runner_id else None
+    def _keep(self, record):
+        self.record = record
+        self._states[record.runner_id] = self._states.get(record.runner_id, RunnerReadiness()).with_result(record)
+
+    def last(self, runner_id, model, effort):
+        return self._states.get(runner_id, RunnerReadiness()).last(model, effort)
 
     def save(self, record):
-        self.record = record
+        self._keep(record)
 
 
 class UnwritableReadiness(MemoryReadiness):
@@ -115,8 +132,9 @@ class UnwritableReadiness(MemoryReadiness):
         raise ReadinessWriteError("made-up write failure")
 
 
-def ready_record(version=FAKE_VERSION, runner_id="fake-runner"):
-    return ReadinessRecord(runner_id=runner_id, version=version, status="ready", checked_at="2026-12-10T19:00:00Z")
+def ready_record(version=FAKE_VERSION, runner_id="fake-runner", model=FAKE_MODEL.value, effort="medium"):
+    return ReadinessRecord(runner_id=runner_id, version=version, status="ready", checked_at="2026-12-10T19:00:00Z", model=model,
+                           effort=effort)
 
 
 class StaticZoneSource:

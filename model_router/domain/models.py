@@ -7,7 +7,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 from enum import Enum
-from typing import TYPE_CHECKING, Protocol, runtime_checkable
+from typing import TYPE_CHECKING, Mapping, Protocol, runtime_checkable
 
 from model_router.domain.outcome import FAILURES_FROM_A_RUNNER, Outcome
 from model_router.domain.zones import Refusal, RefusalCode, Zone
@@ -27,6 +27,16 @@ class ModelId:
     def __post_init__(self) -> None:
         if not isinstance(self.value, str) or not _MODEL_ID.fullmatch(self.value):
             raise ValueError("a model id is 1 to 64 lower-case letters, digits, dots, dashes or underscores")
+
+
+class Effort(Enum):
+    """How hard a model is asked to think. A closed list; each runner says which levels each of its models has."""
+
+    LOW = "low"
+    MEDIUM = "medium"
+    HIGH = "high"
+    XHIGH = "xhigh"
+    MAX = "max"
 
 
 class DataUse(Enum):
@@ -56,8 +66,7 @@ class RunnerCapabilities:
     """What one runner can do."""
 
     runner_id: str
-    models: frozenset[ModelId]
-    effort_levels: frozenset[str]
+    models: Mapping[ModelId, frozenset[Effort]]  # each model with the effort levels it has
     tools_off: ToolsOffGuarantee
     tested_versions: frozenset[str]
     max_input_chars: int
@@ -77,12 +86,24 @@ class AllowedModels:
         return model in self.models
 
 
-def check_dispatch(model: ModelId, prompt_chars: int, allowed: AllowedModels, capabilities: RunnerCapabilities) -> None:
+def check_offered(model: ModelId, effort: Effort, capabilities: RunnerCapabilities) -> None:
+    """Refuse a model, or an effort level, that the runner does not have, and say what it does have."""
+    if model not in capabilities.models:
+        offered = ", ".join(sorted(offer.value for offer in capabilities.models))
+        raise Refusal(RefusalCode.MODEL_NOT_OFFERED, f"the runner does not offer this model (it offers {offered})")
+    levels = capabilities.models[model]
+    if effort not in levels:
+        offered = ", ".join(level.value for level in Effort if level in levels)
+        raise Refusal(RefusalCode.EFFORT_NOT_OFFERED, f"this model has no {effort.value} effort (it has {offered})")
+
+
+def check_dispatch(
+    model: ModelId, effort: Effort, prompt_chars: int, allowed: AllowedModels, capabilities: RunnerCapabilities
+) -> None:
     """Refuse, before any call, a model or request outside what the router and its runner allow (invariant 8)."""
+    check_offered(model, effort, capabilities)
     if not allowed.permits(model):
         raise Refusal(RefusalCode.MODEL_NOT_ALLOWED, "the model is not on the allowed list")
-    if model not in capabilities.models:
-        raise Refusal(RefusalCode.MODEL_NOT_OFFERED, "the runner does not offer this model")
     if not capabilities.can_turn_all_tools_off:
         raise Refusal(RefusalCode.TOOLS_CANNOT_BE_OFF, "the runner cannot turn its tools off")
     if prompt_chars > capabilities.max_input_chars:

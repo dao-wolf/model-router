@@ -9,7 +9,7 @@ from model_router.adapters.agy_cli import AgyCli
 from model_router.app.doctor import check_readiness
 from model_router.app.run_task import FileRef, RunTask
 from model_router.domain.models import (
-    AllowedModels, DataUse, Destination, ModelFailure, ModelId, ModelPort, ModelReply, RunnerCapabilities, ToolsOffGuarantee, Usage,
+    AllowedModels, DataUse, Destination, Effort, ModelFailure, ModelId, ModelPort, ModelReply, RunnerCapabilities, ToolsOffGuarantee, Usage,
 )
 from model_router.domain.outcome import Outcome
 from model_router.domain.routing import CODE_REVIEW, Primary
@@ -68,7 +68,7 @@ class LoopbackStyleModel:
 
     destination = Destination(vendor="made-up-local", plan="this-machine", data_use=DataUse.DOES_NOT_TRAIN, allows_internal=True)
     capabilities = RunnerCapabilities(
-        runner_id="made-up-endpoint", models=frozenset({ModelId("made-up-small")}), effort_levels=frozenset({"default"}),
+        runner_id="made-up-endpoint", models={ModelId("made-up-small"): frozenset({Effort.MEDIUM})},
         tools_off=ToolsOffGuarantee.REMOVED, tested_versions=frozenset({"api-1"}), max_input_chars=50_000,
     )
 
@@ -100,7 +100,7 @@ def build_for(model, zone, allowed, text="a made-up text"):
 
 
 def local_ready_record():
-    return ready_record(version="api-1", runner_id="made-up-endpoint")
+    return ready_record(version="api-1", runner_id="made-up-endpoint", model="made-up-small")
 
 
 class SecondAdapterTests(unittest.TestCase):

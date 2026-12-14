@@ -139,7 +139,14 @@ class FileZoneSourceTests(unittest.TestCase):
         self.assertRefused(link, RefusalCode.OUTSIDE_ROOT)
 
     def test_a_missing_file_is_refused(self):
-        self.assertRefused(self.root / "example-notes/shared/nope.md", RefusalCode.UNREADABLE)
+        self.assertRefused(self.root / "example-notes/shared/nope.md", RefusalCode.NO_FILE)
+
+    def test_a_missing_file_is_said_to_be_missing_not_unreadable(self):
+        write(self.root / "example-notes/shared/a.md")
+        for path in ("example-notes/shared/nope.md", "example-notes/shared/a.md/below-a-file"):
+            with self.assertRaises(Refusal) as caught:
+                FileZoneSource(self.root, ZoneMap.from_dict(fixture_zone_map_dict())).read_zoned(str(self.root / path))
+            self.assertEqual(caught.exception.detail, "there is no file at that path")
 
     def test_a_folder_is_refused(self):
         (self.root / "example-notes/shared/sub").mkdir(parents=True)

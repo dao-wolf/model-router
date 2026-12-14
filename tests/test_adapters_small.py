@@ -23,7 +23,7 @@ REPO = pathlib.Path(__file__).resolve().parent.parent
 def record(**changes):
     values = dict(
         phase="intent", run_id="r1", at="2026-12-10T20:00:00Z", use_case="code-review", policy="primary",
-        runner="example-runner", model="example-model-medium", zone="public", tools_off_proof="example-proof",
+        runner="example-runner", model="example-model-medium", effort="medium", zone="public", tools_off_proof="example-proof",
         usage=Usage.unknown(), text_chars=12, text_hash="ab12", outcome="", reason_code="", denied_tool_attempts=0,
     )
     values.update(changes)
@@ -121,29 +121,60 @@ class ClockTests(unittest.TestCase):
 class ReadinessStoreTests(TempDirCase):
     def test_a_saved_record_is_read_back(self):
         store = JsonReadinessStore(self.dir / "state" / "readiness.json")
-        rec = ReadinessRecord("runner-a", "1.2.3", "ready", "2026-12-10T20:00:00Z")
+        rec = ReadinessRecord("runner-a", "1.2.3", "ready", "2026-12-10T20:00:00Z", model="model-a", effort="high")
         store.save(rec)
-        self.assertEqual(store.last("runner-a"), rec)
-        self.assertIsNone(store.last("runner-b"))
+        self.assertEqual(JsonReadinessStore(self.dir / "state" / "readiness.json").last("runner-a", "model-a", "high"), rec)
+        self.assertIsNone(store.last("runner-b", "model-a", "high"))
+        self.assertIsNone(store.last("runner-a", "model-b", "high"))
+        self.assertIsNone(store.last("runner-a", "model-a", "low"))
 
     def test_runners_do_not_overwrite_each_other(self):
         store = JsonReadinessStore(self.dir / "readiness.json")
-        store.save(ReadinessRecord("a", "1", "ready", "t"))
+        store.save(ReadinessRecord("a", "1", "ready", "t", model="m", effort="e"))
         store.save(ReadinessRecord("b", "2", "stopped", "t", "rate-limited"))
-        self.assertEqual(store.last("a").version, "1")
-        self.assertEqual(store.last("b").reason_code, "rate-limited")
+        self.assertEqual(store.last("a", "m", "e").version, "1")
+        self.assertEqual(store.last("b", "m", "e").reason_code, "rate-limited")
+
+    def test_a_stop_covers_every_model_until_a_model_passes_again(self):
+        path = self.dir / "readiness.json"
+        store = JsonReadinessStore(path)
+        store.save(ReadinessRecord("a", "1", "ready", "t", model="m", effort="e"))
+        store.save(ReadinessRecord("a", "1", "stopped", "t", "rate-limited"))
+        store.save(ReadinessRecord("a", "1", "failed", "t", "void", model="n", effort="e"))
+        self.assertEqual(JsonReadinessStore(path).last("a", "m", "e").status, "stopped")
+        store.save(ReadinessRecord("a", "1", "ready", "t", model="n", effort="e"))
+        self.assertEqual(store.last("a", "m", "e").status, "ready")
+
+    def test_a_damaged_stop_means_no_model_is_ready(self):
+        path = self.dir / "readiness.json"
+        store = JsonReadinessStore(path)
+        store.save(ReadinessRecord("a", "1", "ready", "t", model="m", effort="e"))
+        data = json.loads(path.read_text())
+        data["a"]["stop"] = {"status": "stopped"}
+        path.write_text(json.dumps(data))
+        self.assertIsNone(store.last("a", "m", "e"))
+
+    def test_a_record_written_before_per_model_checks_keeps_a_stop_but_passes_no_model(self):
+        path = self.dir / "readiness.json"
+        old = {"runner_id": "a", "version": "1", "status": "stopped", "checked_at": "t", "reason_code": "rate-limited"}
+        path.write_text(json.dumps({"a": old}))
+        self.assertEqual(JsonReadinessStore(path).last("a", "m", "e").status, "stopped")
+        path.write_text(json.dumps({"a": {**old, "status": "ready", "reason_code": ""}}))
+        self.assertIsNone(JsonReadinessStore(path).last("a", "m", "e"))
 
     def test_a_missing_or_damaged_file_means_no_record_never_ready(self):
         path = self.dir / "readiness.json"
-        self.assertIsNone(JsonReadinessStore(path).last("a"))
+        self.assertIsNone(JsonReadinessStore(path).last("a", "m", "e"))
         path.write_text("{broken")
-        self.assertIsNone(JsonReadinessStore(path).last("a"))
-        path.write_text(json.dumps({"a": {"runner_id": "a", "version": 5, "status": "ready", "checked_at": "t"}}))
-        self.assertIsNone(JsonReadinessStore(path).last("a"))
+        self.assertIsNone(JsonReadinessStore(path).last("a", "m", "e"))
+        path.write_text(json.dumps({"a": {"stop": None, "checks": [{"runner_id": "a", "version": 5, "status": "ready", "checked_at": "t", "model": "m", "effort": "e"}]}}))
+        self.assertIsNone(JsonReadinessStore(path).last("a", "m", "e"))
+        path.write_text(json.dumps({"a": {"stop": None, "checks": "all"}}))
+        self.assertIsNone(JsonReadinessStore(path).last("a", "m", "e"))
 
     def test_the_file_is_private(self):
         path = self.dir / "readiness.json"
-        JsonReadinessStore(path).save(ReadinessRecord("a", "1", "ready", "t"))
+        JsonReadinessStore(path).save(ReadinessRecord("a", "1", "ready", "t", model="m", effort="e"))
         self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o600)
 
     def test_a_record_that_cannot_be_written_raises_the_domain_error(self):
@@ -168,7 +199,37 @@ class FakeTty(io.StringIO):
 
 def go_request():
     return GoRequest(vendor="example-vendor", plan="example-plan", data_use="unknown", runner_id="example-runner",
-                     model="example-model-medium", zone="public", text_chars=1234, policy="primary", use_case="code-review")
+                     model="example-model-medium", effort="high", zone="public", text_chars=1234, policy="primary", use_case="code-review")
+
+
+class BatchGoTests(unittest.TestCase):
+    def test_one_go_covers_a_list_of_calls_each_shown_first(self):
+        from dataclasses import replace
+        first = replace(go_request(), use_case="readiness-check", source="trial text ready", text_chars=33)
+        second = replace(first, model="example-other-high", source="trial text switch-test", text_chars=250)
+        out = FakeTty()
+        self.assertTrue(TerminalGo(FakeTty("go\n"), out).ask_many([first, second]))
+        text = out.getvalue()
+        for fragment in ("2 calls", "example-vendor", "example-model-medium", "example-other-high", "trial text switch-test", "250"):
+            self.assertIn(fragment, text)
+        self.assertEqual(text.count("Type go"), 1)
+
+    def test_anything_but_go_cancels_the_whole_list(self):
+        self.assertFalse(TerminalGo(FakeTty("yes\n"), FakeTty()).ask_many([go_request()]))
+
+    def test_one_go_never_covers_two_destinations(self):
+        from dataclasses import replace
+        for change in ({"vendor": "other-vendor"}, {"plan": "other-plan"}, {"data_use": "trains"}, {"runner_id": "other-runner"},
+                       {"policy": "fallback"}):
+            out = FakeTty()
+            with self.assertRaises(Refusal) as caught:
+                TerminalGo(FakeTty("go\n"), out).ask_many([go_request(), replace(go_request(), **change)])
+            self.assertIs(caught.exception.code, RefusalCode.BAD_POLICY, change)
+            self.assertNotIn("Type go", out.getvalue(), "refused before anything is shown")
+
+    def test_a_list_also_needs_a_terminal(self):
+        with self.assertRaises(Refusal):
+            TerminalGo(FakeTty("go\n", tty=False), FakeTty()).ask_many([go_request()])
 
 
 class TerminalGoTests(unittest.TestCase):

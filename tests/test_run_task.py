@@ -5,7 +5,7 @@ from dataclasses import replace
 
 from model_router.app.ports import GoRequest
 from model_router.app.run_task import FileRef, RunTask
-from model_router.domain.models import AllowedModels
+from model_router.domain.models import AllowedModels, Effort
 from model_router.domain.outcome import Outcome
 from model_router.domain.readiness import ReadinessRecord
 from model_router.domain.routing import CODE_REVIEW, Primary
@@ -15,6 +15,7 @@ from model_router.adapters.zone_files import FileZoneSource
 from model_router.domain.zones import ZoneMap
 from tests.fakes import (
     FAKE_MODEL,
+    FAKE_OTHER,
     FAKE_VERSION,
     FakeApprover,
     FakeClock,
@@ -176,6 +177,86 @@ class RefusalsBeforeAnyCallTests(unittest.TestCase):
         result = task.execute(FileRef(str(tree.root / "example-notes/shared/a.md")), CODE_REVIEW, Primary(FAKE_MODEL))
         self.assertIs(result.outcome, Outcome.DONE)
         self.assertIn("public words", parts["model"].calls[0].prompt)
+
+
+class PlanTests(unittest.TestCase):
+    def test_planning_a_trial_call_sends_and_logs_nothing_and_is_what_the_call_will_ask(self):
+        from model_router.domain.trial_texts import READY
+        task, parts = build()
+        planned = task.plan(TrialText("ready", READY), CODE_REVIEW, Primary(FAKE_MODEL))
+        self.assertEqual((parts["model"].calls, parts["log"].records, parts["approver"].requests), ([], [], []))
+        self.assertEqual((planned.source, planned.text_chars), ("trial text ready", len(READY)))
+        task.execute(TrialText("ready", READY), CODE_REVIEW, Primary(FAKE_MODEL), require_ready=False)
+        self.assertEqual(parts["approver"].requests, [planned])
+
+    def test_only_a_trial_text_can_be_planned(self):
+        task, _ = build()
+        with self.assertRaises(ValueError):
+            task.plan(FileRef("a.md"), CODE_REVIEW, Primary(FAKE_MODEL))
+
+    def test_planning_refuses_what_the_call_would_refuse(self):
+        from model_router.domain.trial_texts import READY
+        task, _ = build()
+        with self.assertRaises(Refusal):
+            task.plan(TrialText("ready", READY), CODE_REVIEW, Primary(FAKE_OTHER))  # not on the allowed list
+
+    def test_the_result_carries_the_tokens_and_the_denied_attempts(self):
+        task, _ = build(model=FakeModel(denied=2))
+        result = review(task)
+        self.assertEqual((result.tokens, result.denied_tool_attempts), (15, 2))
+
+
+class EffortTests(unittest.TestCase):
+    def test_the_go_and_the_log_say_which_effort_was_asked_for(self):
+        task, parts = build(readiness=MemoryReadiness(ready_record(effort="low")))
+        result = task.execute(FileRef("a.md"), CODE_REVIEW, Primary(FAKE_MODEL, effort=Effort.LOW))
+        self.assertIs(result.outcome, Outcome.DONE)
+        self.assertEqual(parts["approver"].requests[0].effort, "low")
+        self.assertEqual(parts["model"].calls[0].effort, Effort.LOW)
+        self.assertEqual([r.effort for r in parts["log"].records], ["low", "low"])
+
+    def test_an_effort_the_model_does_not_offer_is_refused_before_anything_is_asked(self):
+        task, parts = build()
+        result = task.execute(FileRef("a.md"), CODE_REVIEW, Primary(FAKE_MODEL, effort=Effort.MAX))
+        self.assertEqual((result.outcome, result.reason_code), (Outcome.REFUSED, "effort-not-offered"))
+        self.assertEqual((parts["approver"].requests, parts["model"].calls), ([], []))
+
+
+class ReadinessPerModelTests(unittest.TestCase):
+    ALLOWED = AllowedModels(frozenset({FAKE_MODEL, FAKE_OTHER}))
+
+    def test_a_pass_at_one_effort_does_not_cover_another(self):
+        task, parts = build()  # FAKE_MODEL passed at medium only
+        result = task.execute(FileRef("a.md"), CODE_REVIEW, Primary(FAKE_MODEL, effort=Effort.LOW))
+        self.assertEqual((result.outcome, result.reason_code), (Outcome.NOT_READY, "never-checked"))
+        self.assertIn("at low effort", result.message)
+        self.assertEqual(parts["model"].calls, [])
+
+    def test_a_model_that_has_not_passed_its_own_check_is_not_ready(self):
+        task, parts = build(allowed=self.ALLOWED)  # only FAKE_MODEL has passed
+        result = task.execute(FileRef("a.md"), CODE_REVIEW, Primary(FAKE_OTHER))
+        self.assertEqual((result.outcome, result.reason_code), (Outcome.NOT_READY, "never-checked"))
+        self.assertIn(FAKE_OTHER.value, result.message)
+        self.assertEqual(parts["model"].calls, [])
+
+    def test_a_quota_message_on_one_model_stops_every_model(self):
+        readiness = MemoryReadiness(ready_record())
+        readiness.save(ready_record(model=FAKE_OTHER.value))
+        model = FakeModel(failure=Outcome.RATE_LIMITED)
+        task, _ = build(model=model, readiness=readiness, allowed=self.ALLOWED)
+        review(task)
+        result = task.execute(FileRef("a.md"), CODE_REVIEW, Primary(FAKE_OTHER))
+        self.assertEqual((result.outcome, result.reason_code), (Outcome.NOT_READY, "stopped"))
+        self.assertEqual(len(model.calls), 1)
+
+
+class UntestedVersionTests(unittest.TestCase):
+    def test_the_message_says_the_version_must_be_added_in_the_code_before_the_check_can_run(self):
+        task, _ = build(model=FakeModel(version="10.0.0"))
+        result = review(task)
+        self.assertEqual(result.reason_code, "version-untested")
+        self.assertIn("tested versions in the code", result.message)
+        self.assertLess(result.message.index("tested versions in the code"), result.message.index(FIX))
 
 
 class ReadinessGateTests(unittest.TestCase):

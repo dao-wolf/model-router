@@ -2,12 +2,12 @@
 
 A small router that is meant to send one task to one or more AI models (for example Claude, Gemini, ChatGPT's Codex or a local model) by a routing policy: `Primary` with a fallback list, `EqualSplit` across plans, or `FanOut` to every listed model. Its purpose: more capability, spreading load and cost, and more capacity across models. Which models can be reached depends on each vendor's terms: see [`docs/terms-note.md`](docs/terms-note.md). The design record lists the planned adapters; one is built so far (Gemini, through Google's Antigravity CLI, `agy`). Claude would go through its own CLI and ChatGPT through the Codex CLI; neither is built, and each waits on its vendor's terms.
 
-Status: slice 1. One command sends one public text file to one outside model (Gemini, through its official command-line tool) for code review, refuses anything else before any call, asks for your typed go, and logs the call without its text. `Primary` routing only, with no fallback: a failure stops and reports. Google's pages permit running the unmodified CLI in headless mode, through its supported interfaces; whether this router's use of it is within Google's terms is unresolved (see the terms note). More adapters (a local model, ChatGPT's Codex) and the other policies come in later slices.
+Status: slice 2. One command sends one public text file to one outside model (Gemini, through its official command-line tool, at the model and effort level you choose) for code review, refuses anything else before any call, asks for your typed go, and logs the call without its text. `Primary` routing only, with no fallback: a failure stops and reports. Google's pages permit running the unmodified CLI in headless mode, through its supported interfaces; whether this router's use of it is within Google's terms is unresolved (see the terms note). More adapters (a local model, ChatGPT's Codex) and the other policies come in later slices.
 
 ## Rules
 - Built for one person's own use. Each CLI adapter runs the vendor's official, unmodified command-line tool on the user's own login (a local-model or gateway adapter, when built, follows its own rules). The code is licensed under Apache-2.0 (see [LICENSE](LICENSE)); the licence covers this code only, not the vendors' tools or terms, so read [`docs/terms-note.md`](docs/terms-note.md). The router never reads, stores or passes on a login token, no credential variable enters a tool's environment, and no keys go in this repo.
 - Deny by default: only text from a public zone, or a made-up trial text, may go to an outside model. (A destination that is configured to take internal text may also receive it; the default allows none. See ADR decision 5 and open question 1.)
-- Every call that sends text to an outside model needs the user's typed go on a terminal. An approval made in advance, for unattended use, is designed but not built (ADR open question 3).
+- Every call that sends text to an outside model needs the user's typed go on a terminal: one go per call, or one go for a `doctor` list after every call in it is shown. An approval made in advance, for unattended use, is designed but not built (ADR open question 3).
 - Your zone map, logs and settings stay outside this repo and are passed in by configuration. `tests/fixtures/zone-map.example.json` is made up.
 
 ## Read first
@@ -19,9 +19,22 @@ Status: slice 1. One command sends one public text file to one outside model (Ge
 Needs Python 3.11 or later (standard library only) and the vendor's tool, signed in. Your zone map, allowed models, hash key, usage log and readiness record live outside this repo (`~/.config/model-router/` and `~/.local/state/model-router/`, or `MR_CONFIG_DIR` and `MR_STATE_DIR`). The zone map is the made-up `tests/fixtures/zone-map.example.json` plus an absolute `root`, saved as `zone-map.json` in your configuration folder (or `MR_ZONE_MAP`).
 
 ```bash
-python3 -I -B scripts/mr.py doctor            # two live calls, each on your typed go; run once, and again after the tool updates
+python3 -I -B scripts/mr.py doctor            # two live calls, each on your typed go; run once per model and effort level, and again after the tool updates
+python3 -I -B scripts/mr.py doctor gemini-4-neon-medium gemini-4-carbon-high   # several at once: every call is shown, then one typed go
 python3 -I -B scripts/mr.py review path/to/change.diff
+python3 -I -B scripts/mr.py --model gemini-4-neon --effort high doctor
+python3 -I -B scripts/mr.py --model gemini-4-neon --effort high review path/to/change.diff
 ```
+
+Choose a model with `--model` and how hard it thinks with `--effort`, both before the command. The defaults are `gemini-4-hydrogen` at `medium`.
+
+| `--model` | `--effort` |
+|---|---|
+| `gemini-4-hydrogen` | low, medium, high, xhigh |
+| `gemini-4-neon` | low, medium, high, xhigh |
+| `gemini-4-carbon` | low, medium, high |
+
+Each model is refused at each effort level until it has passed its own `doctor` check at that level. `doctor` with a list of `<model>-<effort>` names checks several at once: it shows every call first (two per name, only the router's own made-up texts, never a file), asks for one typed go, sends each call at most once, stops at the first quota or login message, and ends with one line per name. The second call, the switch test, invites the model to use tools; it passes only if a tool was tried and denied, so a model that just declines is not admitted. An `allowed-models.json` file (`{"version": 1, "models": [...]}`) narrows the list. The router tells `agy` not to update itself during its calls, so a new version arrives only when you update the tool.
 
 A diff to review must be saved as a file inside a folder your zone map lists as public. Anything else is refused before any call: restricted or internal text, unmapped or excluded folders, held-back names, paths outside the root, links that lead out, pasted text, a missing or unknown zone map.
 

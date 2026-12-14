@@ -67,6 +67,8 @@ class FileZoneSource:
     def _read_text(self, resolved: str) -> str:
         try:
             fd = os.open(resolved, os.O_RDONLY | os.O_NOFOLLOW)
+        except (FileNotFoundError, NotADirectoryError):
+            raise Refusal(RefusalCode.NO_FILE, "there is no file at that path") from None
         except OSError:
             raise Refusal(RefusalCode.UNREADABLE, "the file cannot be opened") from None
         try:

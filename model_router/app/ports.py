@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Callable, Protocol
+from typing import Callable, Protocol, Sequence
 
 from model_router.domain.readiness import ReadinessStore
 from model_router.domain.usage import Clock, Hasher, UsageLog
@@ -22,13 +22,19 @@ class GoRequest:
     data_use: str
     runner_id: str
     model: str
+    effort: str
     zone: str
     text_chars: int
     policy: str
     use_case: str
+    source: str = ""  # "file", or "trial text <name>" for the router's own made-up texts
 
 
 class Approver(Protocol):
     """Port: the user's go. Return True only for a clear yes. Raise Refusal(NOT_ATTENDED) if nobody can be asked."""
 
     def ask(self, request: GoRequest) -> bool: ...
+
+    def ask_many(self, requests: Sequence[GoRequest]) -> bool:
+        """One go for a list of calls, every one of them shown first. Same rules as `ask`."""
+        ...

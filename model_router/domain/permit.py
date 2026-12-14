@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
-from model_router.domain.models import Destination, ModelId
+from model_router.domain.models import Destination, Effort, ModelId
 from model_router.domain.routing import Assignment
 from model_router.domain.trial_texts import TRIAL_TEXTS
 from model_router.domain.zones import PastedText, Refusal, RefusalCode, TrialText, Zone, ZonedText
@@ -29,6 +29,10 @@ class PermittedAssignment:
     @property
     def model(self) -> ModelId:
         return self.assignment.model
+
+    @property
+    def effort(self) -> Effort:
+        return self.assignment.effort
 
 
 def _zone_of(source: object) -> Zone:

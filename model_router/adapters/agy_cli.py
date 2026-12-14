@@ -21,6 +21,7 @@ from model_router.adapters.private_files import REPO_ROOT, refuse_inside_repo
 from model_router.domain.models import (
     DataUse,
     Destination,
+    Effort,
     ModelFailure,
     ModelId,
     ModelReply,
@@ -32,7 +33,31 @@ from model_router.domain.permit import PermittedAssignment
 from model_router.domain.zones import RefusalCode
 
 RUNNER_ID = "agy"
-HYDROGEN = ModelId("gemini-4-hydrogen-medium")
+NEON = ModelId("gemini-4-neon")
+CARBON = ModelId("gemini-4-carbon")
+HYDROGEN = ModelId("gemini-4-hydrogen")
+_TO_HIGH = frozenset({Effort.LOW, Effort.MEDIUM, Effort.HIGH})
+# As `agy models` listed them on 13 Dec 2026. `agy` names each variant `<model>-<effort>`.
+MODELS = {NEON: _TO_HIGH | {Effort.XHIGH}, CARBON: _TO_HIGH, HYDROGEN: _TO_HIGH | {Effort.XHIGH}}
+
+
+def variant_name(model: ModelId, effort: Effort) -> str:
+    """The tool's own name for a model at an effort level, as `agy models` lists it."""
+    return f"{model.value}-{effort.value}"
+
+
+def parse_variant(name: str) -> tuple[ModelId, Effort]:
+    """A name from the tool's list, as the model and effort level this adapter offers, or ValueError."""
+    for model, levels in MODELS.items():
+        for effort in levels:
+            if variant_name(model, effort) == name:
+                return model, effort
+    offered = ", ".join(sorted(variant_name(model, effort) for model, levels in MODELS.items() for effort in levels))
+    raise ValueError(f"{name} is not a model and effort this runner offers ({offered})")
+
+
+# The tool updates itself in the background unless told not to, and each new version must be tested before use.
+NO_SELF_UPDATE = {"AGY_CLI_DISABLE_AUTO_UPDATE": "true"}
 EXTRA_ENV = ("TMPDIR", "LC_ALL", "USER", "LOGNAME")
 TOOLS_OFF_PROOF = "deny-all-hook+allowed-events+void-rule"
 _HOOK_LOG_LIMIT = 1_000_000
@@ -48,8 +73,7 @@ class AgyCli:
     destination = Destination(vendor="google", plan="personal-login", data_use=DataUse.UNKNOWN)
     capabilities = RunnerCapabilities(
         runner_id=RUNNER_ID,
-        models=frozenset({HYDROGEN}),
-        effort_levels=frozenset({"medium"}),
+        models=MODELS,
         tools_off=ToolsOffGuarantee.DENIED_AND_VOIDED,
         tested_versions=frozenset({"1.5.25", "1.5.28", "1.5.30"}),
         max_input_chars=100_000,
@@ -65,7 +89,7 @@ class AgyCli:
         process_timeout_seconds: float = 660,
     ) -> None:
         self._scratch = refuse_inside_repo(scratch, RefusalCode.LOG_UNWRITABLE, "scratch folder")
-        self._env = build_child_env(environ, EXTRA_ENV)
+        self._env = {**build_child_env(environ, EXTRA_ENV), **NO_SELF_UPDATE}
         self._binary = binary if binary is not None else shutil.which("agy", path=self._env.get("PATH"))
         self._print_timeout = print_timeout
         self._process_timeout = process_timeout_seconds
@@ -110,9 +134,10 @@ class AgyCli:
                 raise RuntimeError("git init failed in the scratch folder")
 
     def run(self, permitted: PermittedAssignment) -> ModelReply:
-        model = permitted.model
-        if model not in self.capabilities.models:
-            raise ValueError("this adapter does not offer that model")
+        model, effort = permitted.model, permitted.effort
+        if effort not in self.capabilities.models.get(model, ()):
+            raise ValueError("this adapter does not offer that model at that effort")
+        variant = variant_name(model, effort)
         prompt = permitted.prompt
         if prompt.lstrip().startswith("-"):
             raise ValueError("a prompt must not begin like a flag")
@@ -123,8 +148,9 @@ class AgyCli:
         hook_log.touch(exist_ok=True)
         offset = hook_log.stat().st_size
         argv = [
-            self._binary, "-p", prompt, "--model", model.value, "--mode", "accept-edits", "--sandbox",
-            "--disable-slash-commands", "--print-timeout", self._print_timeout, "--output-format", "stream-json",
+            # The variant's own name, the form proven live on 13 Dec 2026, and the effort it names.
+            self._binary, "-p", prompt, "--model", variant, "--effort", effort.value, "--mode", "accept-edits",
+            "--sandbox", "--disable-slash-commands", "--print-timeout", self._print_timeout, "--output-format", "stream-json",
         ]
         process = subprocess.Popen(
             argv, cwd=self._scratch, env=self._env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
@@ -142,7 +168,7 @@ class AgyCli:
         with open(hook_log, "rb") as handle:
             handle.seek(offset)
             hook_delta = handle.read().decode("utf-8", errors="replace")
-        verdict = check_stream(stdout, stderr, hook_delta, model.value)
+        verdict = check_stream(stdout, stderr, hook_delta, variant)
         if verdict.outcome in (Outcome.RATE_LIMITED, Outcome.LOGIN_EXPIRED):
             raise ModelFailure(verdict.outcome, verdict.reason_code)
         if process.returncode != 0:
@@ -156,4 +182,4 @@ class AgyCli:
         )
 
 
-__all__ = ["AgyCli", "HYDROGEN", "RUNNER_ID", "REPO_ROOT"]
+__all__ = ["AgyCli", "CARBON", "HYDROGEN", "NEON", "RUNNER_ID", "REPO_ROOT", "parse_variant", "variant_name"]

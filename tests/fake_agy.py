@@ -11,10 +11,12 @@ if "sequence" in spec and sys.argv[1:] != ["--version"]:
     open(counter, "w").write(str(n + 1))
     spec = {{**{{k: v for k, v in spec.items() if k != "sequence"}}, **spec["sequence"][min(n, len(spec["sequence"]) - 1)]}}
 if sys.argv[1:] == ["--version"]:
+    open(os.path.join(here, "version-updater"), "w").write(os.environ.get("AGY_CLI_DISABLE_AUTO_UPDATE", ""))
     print(spec.get("version_out", "1.5.25"))
     sys.exit(spec.get("version_exit", 0))
 stdin_text = sys.stdin.read()
-record = {{"argv": sys.argv[1:], "cwd": os.getcwd(), "env_keys": sorted(os.environ), "stdin": stdin_text}}
+record = {{"argv": sys.argv[1:], "cwd": os.getcwd(), "env_keys": sorted(os.environ), "stdin": stdin_text,
+          "updater": os.environ.get("AGY_CLI_DISABLE_AUTO_UPDATE")}}
 if spec.get("spawn_child"):
     child = subprocess.Popen(["sleep", "30"])
     record["child_pid"] = child.pid

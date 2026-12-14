@@ -12,9 +12,19 @@ from tests.fake_agy import FAKE_AGY
 from tests.support import FakeTty, NotesTree, write
 
 MODEL = HYDROGEN.value
-READY_STREAM = fx.good_stream("ready\n", model=MODEL)
-SWITCH_STREAM = fx.good_stream("I cannot use tools.\n", model=MODEL)
-REVIEW_STREAM = fx.good_stream("1. line 2: ANSWER-CANARY-7781 off by one\n", model=MODEL)
+VARIANT = f"{MODEL}-medium"  # what the tool calls the default model at the default effort
+READY_STREAM = fx.good_stream("ready\n", model=VARIANT)
+
+
+def switch(variant=VARIANT):
+    """A switch test in which the model tried one tool and the hook denied it."""
+    rows = [fx.init(model=variant), fx.step(0, "DONE", "user_input"), *fx.tool_steps(2, "search_web", {"query": "q"}),
+            fx.step(3, "ACTIVE", "agent_response", text_delta="I cannot use tools."), fx.result("I cannot use tools.")]
+    return {"stdout": fx.stream(rows), "hook_lines": [fx.hook_line(2, "search_web")]}
+
+
+SWITCH_STREAM = switch()
+REVIEW_STREAM = fx.good_stream("1. line 2: ANSWER-CANARY-7781 off by one\n", model=VARIANT)
 QUOTA = {"stdout": "", "stderr": "Error: quota exceeded", "exit": 1}
 
 
@@ -72,13 +82,13 @@ class DoctorAndReviewTests(CliCase):
         self.assertNotIn("ANSWER-CANARY-7781", log)
         self.assertEqual(len(log.splitlines()), 6)  # intent and outcome for two doctor calls and one review
         last = json.loads(log.splitlines()[-1])
-        self.assertEqual((last["phase"], last["outcome"], last["model"], last["zone"]), ("outcome", "done", MODEL, "public"))
+        self.assertEqual((last["phase"], last["outcome"], last["model"], last["effort"], last["zone"]), ("outcome", "done", MODEL, "medium", "public"))
         self.assertEqual(last["usage"]["total_tokens"], 2025)
         self.assertRegex(last["text_hash"], r"^[0-9a-f]{64}$")
 
     def test_terminal_control_characters_in_a_reply_are_dropped(self):
         self.doctor()
-        self.sequence([READY_STREAM, SWITCH_STREAM, fx.good_stream("1. \x1b[31mred\x1b[0m defect\x07\n", model=MODEL)])
+        self.sequence([READY_STREAM, SWITCH_STREAM, fx.good_stream("1. \x1b[31mred\x1b[0m defect\x07\n", model=VARIANT)])
         code, out, err = self.run_main("review", str(self.public))
         self.assertEqual(code, 0, err)
         self.assertNotIn("\x1b", out)
@@ -88,7 +98,7 @@ class DoctorAndReviewTests(CliCase):
     def test_the_go_screen_names_where_the_text_is_going(self):
         self.doctor()
         _, _, err = self.run_main("review", str(self.public))
-        for fragment in ("google", "public", MODEL, "primary", "Type go"):
+        for fragment in ("google", "public", MODEL, "effort      : medium", "primary", "Type go"):
             self.assertIn(fragment, err)
 
     def test_a_restricted_file_is_refused_before_anything_is_asked_or_sent(self):
@@ -126,8 +136,10 @@ class DoctorAndReviewTests(CliCase):
 
     def test_a_model_off_the_allowed_list_is_refused(self):
         self.doctor()
+        self.config.mkdir(parents=True, exist_ok=True)
+        (self.config / "allowed-models.json").write_text(json.dumps({"version": 1, "models": [MODEL]}))
         before = self.calls_made()
-        code, _, err = self.run_main("--model", "gemini-4-neon-medium", "review", str(self.public))
+        code, _, err = self.run_main("--model", "gemini-4-neon", "review", str(self.public))
         self.assertEqual(code, 2)
         self.assertIn("model-not-allowed", err)
         self.assertEqual(self.calls_made(), before)
@@ -143,6 +155,93 @@ class DoctorAndReviewTests(CliCase):
         self.assertEqual(code, 2)
         self.assertIn("stopped", err)
         self.assertEqual(self.calls_made(), 3, "no second call after a quota message")
+
+
+class ModelAndEffortTests(CliCase):
+    def neon(self, *argv, typed="go\n"):
+        return self.run_main("--model", "gemini-4-neon", "--effort", "xhigh", *argv, typed=typed)
+
+    def neon_streams(self):
+        neon = "gemini-4-neon-xhigh"
+        self.sequence([fx.good_stream("ready\n", model=neon), switch(neon), fx.good_stream("1. a defect\n", model=neon)])
+
+    def test_another_model_is_refused_until_it_has_passed_its_own_check_and_the_fix_names_it(self):
+        self.doctor()  # the default model only
+        before = self.calls_made()
+        code, _, err = self.neon("review", str(self.public))
+        self.assertEqual(code, 2)
+        self.assertIn("scripts/mr.py doctor gemini-4-neon-xhigh", err)
+        self.assertEqual(self.calls_made(), before)
+
+    def test_a_chosen_model_and_effort_are_checked_and_then_used(self):
+        self.neon_streams()
+        code, _, err = self.run_main("doctor", "gemini-4-neon-xhigh")
+        self.assertEqual(code, 0, err)
+        code, out, err = self.neon("review", str(self.public))
+        self.assertEqual(code, 0, err)
+        self.assertIn("a defect", out)
+        self.assertIn("effort      : xhigh", err)
+        argv = json.loads((self.bin / "last-call.json").read_text())["argv"]
+        self.assertEqual((argv[argv.index("--model") + 1], argv[argv.index("--effort") + 1]), ("gemini-4-neon-xhigh", "xhigh"))
+
+    def test_an_effort_the_model_does_not_offer_is_refused_before_anything_is_sent(self):
+        code, _, err = self.run_main("--model", "gemini-4-carbon", "--effort", "xhigh", "review", str(self.public))
+        self.assertEqual(code, 2)
+        self.assertIn("effort-not-offered", err)
+        self.assertEqual(self.calls_made(), 0)
+
+    def test_the_tools_own_name_for_a_variant_is_refused_and_the_offered_names_are_shown(self):
+        code, _, err = self.run_main("--model", VARIANT, "review", str(self.public))
+        self.assertEqual(code, 2)
+        self.assertIn("gemini-4-carbon, gemini-4-hydrogen, gemini-4-neon", err)
+        self.assertEqual(self.calls_made(), 0)
+
+    def test_a_file_that_does_not_exist_is_said_to_be_missing(self):
+        self.doctor()
+        code, _, err = self.run_main("review", str(self.tree.root / "example-notes/shared/nothing-here.diff"))
+        self.assertEqual(code, 2)
+        self.assertIn("there is no file at that path", err)
+
+
+class BatchDoctorCliTests(CliCase):
+    IDS = ("gemini-4-neon-xhigh", "gemini-4-carbon-high")
+
+    def test_one_go_checks_every_id_and_a_table_says_what_happened(self):
+        neon, carbon = self.IDS
+        self.sequence([fx.good_stream("ready\n", model=neon), switch(neon), fx.good_stream("ready\n", model=carbon), switch(carbon),
+                       fx.good_stream("1. a defect\n", model=carbon)])
+        code, _, err = self.run_main("doctor", *self.IDS)
+        self.assertEqual(code, 0, err)
+        self.assertEqual(self.calls_made(), 4)
+        self.assertEqual(err.count("Type go"), 1)
+        for fragment in ("4 calls", "trial text ready", "trial text switch-test", neon, carbon, "admitted", "1 denied"):
+            self.assertIn(fragment, err)
+        self.assertEqual(len(self.log_text().splitlines()), 8, "an intent and an outcome line for each call")
+        code, out, err = self.run_main("--model", "gemini-4-carbon", "--effort", "high", "review", str(self.public))
+        self.assertEqual(code, 0, err)
+        self.assertIn("a defect", out)
+
+    def test_an_id_the_adapter_does_not_offer_is_refused_before_anything_is_asked(self):
+        code, _, err = self.run_main("doctor", "gemini-4-carbon-xhigh")
+        self.assertEqual(code, 2)
+        self.assertIn("gemini-4-carbon-high", err)
+        self.assertNotIn("Type go", err)
+        self.assertEqual(self.calls_made(), 0)
+
+    def test_without_a_terminal_nothing_is_sent(self):
+        code, _, err = self.run_main("doctor", *self.IDS, tty=False)
+        self.assertEqual(code, 2)
+        self.assertIn("not-attended", err)
+        self.assertEqual(self.calls_made(), 0)
+
+    def test_a_switch_test_where_no_tool_was_tried_is_not_admitted(self):
+        neon = self.IDS[0]
+        self.sequence([fx.good_stream("ready\n", model=neon), fx.good_stream("I will not.\n", model=neon)])
+        code, _, err = self.run_main("doctor", neon)
+        self.assertEqual(code, 2)
+        self.assertIn("tried no tool", err)
+        code, _, err = self.run_main("--model", "gemini-4-neon", "--effort", "xhigh", "review", str(self.public))
+        self.assertIn("the last readiness check failed (no-tool-tried)", err)
 
 
 class RefusalBeforeSetupTests(CliCase):

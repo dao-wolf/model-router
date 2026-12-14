@@ -5,13 +5,14 @@ intent line -> the call -> outcome line. Nothing here names a vendor, harness or
 """
 from __future__ import annotations
 
+import copy
 from dataclasses import dataclass
 
 from model_router.app.ports import Approver, GoRequest, IdSource
 from model_router.domain.models import AllowedModels, ModelFailure, ModelPort, ModelReply, Usage, check_dispatch
 from model_router.domain.outcome import Outcome
 from model_router.domain.permit import PermittedAssignment, permit
-from model_router.domain.readiness import ReadinessRecord, ReadinessStore, ReadinessWriteError, readiness_problem
+from model_router.domain.readiness import ReadinessRecord, ReadinessStore, ReadinessWriteError, readiness_problem, version_problem
 from model_router.domain.routing import Primary, Run, Task, UseCase
 from model_router.domain.usage import CallRecord, Clock, Hasher, LogWriteError, UsageLog
 from model_router.domain.zones import PastedText, Refusal, RefusalCode, TrialText, ZonedText, ZoneSource
@@ -34,6 +35,8 @@ class RunResult:
     message: str
     reply_text: str | None
     log_ok: bool
+    tokens: int | None = None
+    denied_tool_attempts: int = 0
 
 
 class RunTask:
@@ -62,6 +65,22 @@ class RunTask:
         self._new_id = new_id
         self._fix = fix_command
 
+    def with_approver(self, approver: Approver) -> "RunTask":
+        """The same use case, asking a different approver."""
+        clone = copy.copy(self)
+        clone._approver = approver
+        return clone
+
+    def plan(self, source: TrialText, use_case: UseCase, policy: Primary) -> GoRequest:
+        """What the go for a call of one of the router's own trial texts will show, after the checks `execute` makes
+        before its go. Sends nothing and writes nothing; raises Refusal where `execute` would refuse."""
+        if not isinstance(source, TrialText):
+            raise ValueError("only the router's own trial texts can be planned before their call")
+        (assignment,) = policy.assign(Task(use_case=use_case, source=source))
+        permitted = permit(assignment, self._model.destination)
+        check_dispatch(permitted.model, permitted.effort, len(permitted.prompt), self._allowed, self._model.capabilities)
+        return self._go_request(permitted, policy)
+
     def execute(
         self,
         source: FileRef | TrialText | PastedText | ZonedText,
@@ -82,13 +101,15 @@ class RunTask:
             run.task = Task(use_case=use_case, source=source)
             (assignment,) = policy.assign(run.task)
             permitted = permit(assignment, self._model.destination)
-            check_dispatch(permitted.model, len(permitted.prompt), self._allowed, caps)
+            check_dispatch(permitted.model, permitted.effort, len(permitted.prompt), self._allowed, caps)
         except Refusal as refusal:
             return self._finish(run, permitted, policy, Outcome.REFUSED, refusal.code.value, f"refused: {refusal}")
         version_checked: str | None = None
         if require_ready:
             version_checked = self._model.installed_version()
-            problem = readiness_problem(self._readiness.last(caps.runner_id), version_checked, caps, self._fix)
+            record = self._readiness.last(caps.runner_id, permitted.model.value, permitted.effort.value)
+            checked = f"{permitted.model.value} at {permitted.effort.value} effort"
+            problem = readiness_problem(record, version_checked, caps, checked, self._fix)
             if problem is not None:
                 return self._finish(run, permitted, policy, Outcome.NOT_READY, problem.reason_code, f"{problem.reason}. Fix: {problem.fix}")
         try:
@@ -97,11 +118,13 @@ class RunTask:
             return self._finish(run, permitted, policy, Outcome.REFUSED, refusal.code.value, f"refused: {refusal}")
         if not go:
             return self._finish(run, permitted, policy, Outcome.CANCELLED, "no-go", "cancelled: no go was given")
-        if require_ready and self._model.installed_version() != version_checked:
+        version_now = self._model.installed_version() if require_ready else None
+        if version_now != version_checked:
             # The go can wait for minutes, and a CLI can update itself meanwhile: what was checked is no longer what would run.
+            untested = version_problem(version_now, caps, self._fix)
             return self._finish(
                 run, permitted, policy, Outcome.NOT_READY, "version-changed",
-                f"not ready: the runner was updated while the go was being asked for. Fix: {self._fix}",
+                f"not ready: the runner was updated while the go was being asked for. Fix: {untested.fix if untested else self._fix}",
             )
         try:
             self._log.append(self._record("intent", run, permitted, policy))
@@ -124,8 +147,10 @@ class RunTask:
         task = permitted.assignment.task
         return GoRequest(
             vendor=destination.vendor, plan=destination.plan, data_use=destination.data_use.value,
-            runner_id=self._model.capabilities.runner_id, model=permitted.model.value, zone=permitted.zone.value,
+            runner_id=self._model.capabilities.runner_id, model=permitted.model.value, effort=permitted.effort.value,
+            zone=permitted.zone.value,
             text_chars=len(task.source.text), policy=policy.name, use_case=task.use_case.name,
+            source=f"trial text {task.source.name}" if isinstance(task.source, TrialText) else "file",
         )
 
     def _stop_if_needed(self, outcome: Outcome, runner_id: str) -> str:
@@ -158,6 +183,7 @@ class RunTask:
             policy=policy.name,
             runner=self._model.capabilities.runner_id,
             model=permitted.model.value if permitted else policy.model.value,
+            effort=permitted.effort.value if permitted else policy.effort.value,
             zone=zone,
             tools_off_proof=reply.tools_off_proof if reply else "pending",
             usage=reply.usage if reply else Usage.unknown(),
@@ -180,4 +206,6 @@ class RunTask:
         return RunResult(
             run_id=run.run_id, outcome=outcome, reason_code=reason_code, message=message,
             reply_text=reply.text if reply else None, log_ok=self._log_ok,
+            tokens=reply.usage.total_tokens if reply else None,
+            denied_tool_attempts=reply.denied_tool_attempts if reply else 0,
         )

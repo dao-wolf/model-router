@@ -8,8 +8,8 @@ import tempfile
 import time
 import unittest
 
-from model_router.adapters.agy_cli import AgyCli, HYDROGEN, RUNNER_ID
-from model_router.domain.models import ModelFailure, ModelId, ToolsOffGuarantee
+from model_router.adapters.agy_cli import AgyCli, CARBON, HYDROGEN, NEON, RUNNER_ID, parse_variant, variant_name
+from model_router.domain.models import Effort, ModelFailure, ModelId, ToolsOffGuarantee
 from model_router.domain.outcome import Outcome
 from model_router.domain.permit import permit
 from model_router.domain.routing import CODE_REVIEW, Assignment, Task, UseCase
@@ -19,6 +19,7 @@ from tests.fake_agy import FAKE_AGY as FAKE
 
 REPO = pathlib.Path(__file__).resolve().parent.parent
 
+VARIANT = "gemini-4-hydrogen-medium"  # what the tool calls Hydrogen at medium effort
 CANARIES = {"AWS_SECRET_ACCESS_KEY": "canary", "GITHUB_TOKEN": "canary", "ANTHROPIC_API_KEY": "canary", "OPENAI_API_KEY": "canary", "GEMINI_API_KEY": "canary", "CLAUDE_CODE_OAUTH_TOKEN": "canary", "CODEX_API_KEY": "canary"}
 
 
@@ -36,17 +37,17 @@ class AdapterCase(unittest.TestCase):
         self.behave()
 
     def behave(self, **spec):
-        spec.setdefault("stdout", fx.good_stream(model=HYDROGEN.value))
+        spec.setdefault("stdout", fx.good_stream(model=VARIANT))
         (self.bin / "behaviour.json").write_text(json.dumps(spec))
 
     def adapter(self, **kwargs):
         environ = {**os.environ, **CANARIES}
         return AgyCli(binary=str(self.fake), scratch=self.scratch, environ=environ, **kwargs)
 
-    def permitted(self, text="a made-up diff", model=HYDROGEN):
+    def permitted(self, text="a made-up diff", model=HYDROGEN, effort=Effort.MEDIUM):
         task = Task(use_case=CODE_REVIEW, source=ZonedText(Zone.PUBLIC, text))
         adapter = self.adapter()
-        return permit(Assignment(task, model), adapter.destination)
+        return permit(Assignment(task, model, effort), adapter.destination)
 
     def last_call(self):
         return json.loads((self.bin / "last-call.json").read_text())
@@ -60,6 +61,13 @@ class PortShapeTests(AdapterCase):
         self.assertIs(adapter.capabilities.tools_off, ToolsOffGuarantee.DENIED_AND_VOIDED)
         self.assertIn("1.5.25", adapter.capabilities.tested_versions)
         self.assertFalse(adapter.destination.allows_internal)
+
+    def test_it_offers_three_gemini_models_each_with_the_levels_agy_listed_on_13_december_2026(self):
+        low_to_high = {Effort.LOW, Effort.MEDIUM, Effort.HIGH}
+        self.assertEqual(
+            dict(self.adapter().capabilities.models),
+            {NEON: low_to_high | {Effort.XHIGH}, CARBON: low_to_high, HYDROGEN: low_to_high | {Effort.XHIGH}},
+        )
 
     def test_the_installed_version_is_read_without_a_model_call(self):
         self.assertEqual(self.adapter().installed_version(), "1.5.25")
@@ -83,6 +91,18 @@ class PortShapeTests(AdapterCase):
     def test_a_scratch_folder_inside_the_repository_is_refused(self):
         with self.assertRaises(Refusal):
             AgyCli(binary=str(self.fake), scratch=REPO / "scratch", environ={})
+
+
+class VariantNameTests(unittest.TestCase):
+    def test_a_name_from_the_tools_list_is_a_model_and_an_effort(self):
+        self.assertEqual(parse_variant("gemini-4-neon-xhigh"), (NEON, Effort.XHIGH))
+        self.assertEqual(variant_name(CARBON, Effort.HIGH), "gemini-4-carbon-high")
+
+    def test_a_name_the_adapter_does_not_offer_is_refused_with_the_offered_names(self):
+        for name in ("gemini-4-carbon-xhigh", "gemini-4-neon", "claude-opus-5-5-high", "gemini-4-hydrogen-max"):
+            with self.assertRaises(ValueError) as caught:
+                parse_variant(name)
+            self.assertIn("gemini-4-carbon-high", str(caught.exception))
 
 
 class PrepareTests(AdapterCase):
@@ -130,7 +150,8 @@ class RunTests(AdapterCase):
         self.assertEqual(argv[0], "-p")
         self.assertIn("THE-TEXT", argv[1])
         rest = argv[2:]
-        self.assertEqual(rest[rest.index("--model") + 1], HYDROGEN.value)
+        self.assertEqual(rest[rest.index("--model") + 1], VARIANT)
+        self.assertEqual(rest[rest.index("--effort") + 1], "medium")
         self.assertEqual(rest[rest.index("--mode") + 1], "accept-edits")
         self.assertEqual(rest[rest.index("--output-format") + 1], "stream-json")
         for flag in ("--sandbox", "--disable-slash-commands", "--print-timeout"):
@@ -149,7 +170,29 @@ class RunTests(AdapterCase):
         for name in CANARIES:
             self.assertNotIn(name, keys)
         # macOS may add its own variables to any process; what matters is that nothing outside the allowlist came from us
-        self.assertLessEqual(keys - {"__CF_USER_TEXT_ENCODING", "LC_CTYPE"}, {"PATH", "HOME", "LANG", "TERM", "TMPDIR", "LC_ALL", "USER", "LOGNAME"})
+        allowed = {"PATH", "HOME", "LANG", "TERM", "TMPDIR", "LC_ALL", "USER", "LOGNAME", "AGY_CLI_DISABLE_AUTO_UPDATE"}
+        self.assertLessEqual(keys - {"__CF_USER_TEXT_ENCODING", "LC_CTYPE"}, allowed)
+
+    def test_the_tool_is_told_not_to_update_itself_on_every_call_whatever_the_parent_says(self):
+        environ = {**os.environ, "AGY_CLI_DISABLE_AUTO_UPDATE": "false"}
+        adapter = AgyCli(binary=str(self.fake), scratch=self.scratch, environ=environ)
+        adapter.installed_version()
+        self.assertEqual((self.bin / "version-updater").read_text(), "true")
+        adapter.run(self.permitted())
+        self.assertEqual(self.last_call()["updater"], "true")
+
+    def test_the_chosen_model_and_effort_reach_the_tool_and_its_variant_is_what_is_expected_back(self):
+        self.behave(stdout=fx.good_stream(model="gemini-4-neon-xhigh"))
+        reply = self.adapter().run(self.permitted(model=NEON, effort=Effort.XHIGH))
+        argv = self.last_call()["argv"]
+        self.assertEqual((argv[argv.index("--model") + 1], argv[argv.index("--effort") + 1]), ("gemini-4-neon-xhigh", "xhigh"))
+        self.assertEqual(reply.model, NEON)
+
+    def test_a_reply_from_another_effort_level_than_the_one_asked_for_is_void(self):
+        self.behave(stdout=fx.good_stream(model="gemini-4-neon-high"))
+        with self.assertRaises(ModelFailure) as caught:
+            self.adapter().run(self.permitted(model=NEON, effort=Effort.XHIGH))
+        self.assertIs(caught.exception.outcome, Outcome.VOID)
 
     def test_a_prompt_that_could_pass_as_a_flag_is_refused(self):
         task = Task(use_case=UseCase("flaggy", "--model other"), source=ZonedText(Zone.PUBLIC, "x"))
@@ -163,7 +206,7 @@ class RunTests(AdapterCase):
             self.adapter().run(self.permitted(model=ModelId("example-other-high")))
 
     def test_denied_tool_attempts_are_counted_when_the_hook_logged_them(self):
-        rows = [fx.init(model=HYDROGEN.value), fx.step(0, "DONE", "user_input"), *fx.tool_steps(2, "search_web", {"query": "q"}),
+        rows = [fx.init(model=VARIANT), fx.step(0, "DONE", "user_input"), *fx.tool_steps(2, "search_web", {"query": "q"}),
                 fx.step(3, "ACTIVE", "agent_response", text_delta="ok"), fx.result("ok")]
         self.behave(stdout=fx.stream(rows), hook_lines=[fx.hook_line(2, "search_web")])
         reply = self.adapter().run(self.permitted())
@@ -173,7 +216,7 @@ class RunTests(AdapterCase):
         adapter = self.adapter()
         adapter.prepare()
         (self.scratch / ".agents" / "hook.log").write_text(fx.hook_line(2, "search_web"))  # left from an earlier run
-        rows = [fx.init(model=HYDROGEN.value), fx.step(0, "DONE", "user_input"), *fx.tool_steps(2, "search_web", {"query": "q"}), fx.result("ok")]
+        rows = [fx.init(model=VARIANT), fx.step(0, "DONE", "user_input"), *fx.tool_steps(2, "search_web", {"query": "q"}), fx.result("ok")]
         self.behave(stdout=fx.stream(rows))
         with self.assertRaises(ModelFailure) as caught:
             adapter.run(self.permitted())
@@ -181,7 +224,7 @@ class RunTests(AdapterCase):
         self.assertEqual(caught.exception.reason_code, "tool-no-hook-entry")
 
     def test_a_void_run_raises_a_failure_that_carries_no_text(self):
-        rows = [fx.init(model=HYDROGEN.value), *fx.tool_steps(2, "read_url_content", {"Url": "u"}, denied=False, output="SECRET-FETCHED"), fx.result("ANSWER-TEXT")]
+        rows = [fx.init(model=VARIANT), *fx.tool_steps(2, "read_url_content", {"Url": "u"}, denied=False, output="SECRET-FETCHED"), fx.result("ANSWER-TEXT")]
         self.behave(stdout=fx.stream(rows), hook_lines=[fx.hook_line(2, "read_url_content")])
         with self.assertRaises(ModelFailure) as caught:
             self.adapter().run(self.permitted())
@@ -209,7 +252,7 @@ class RunTests(AdapterCase):
         self.assertEqual(caught.exception.reason_code, "exit-nonzero")
 
     def test_a_non_zero_exit_voids_even_a_good_looking_stream(self):
-        self.behave(stdout=fx.good_stream(model=HYDROGEN.value), exit=2)
+        self.behave(stdout=fx.good_stream(model=VARIANT), exit=2)
         with self.assertRaises(ModelFailure) as caught:
             self.adapter().run(self.permitted())
         self.assertIs(caught.exception.outcome, Outcome.VOID)
