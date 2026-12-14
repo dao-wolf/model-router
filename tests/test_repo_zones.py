@@ -59,10 +59,13 @@ class RepoZoneTests(unittest.TestCase):
     def test_a_folder_above_a_listed_repo_is_not_that_repo(self):
         self.assertUnlisted(listed(), ("/", "work"), ("/", "work", ".git"))
 
-    def test_matching_ignores_case_and_unicode_composition(self):
-        zone_map = with_repos({"/Work/Café-App": "internal"})
-        top = ("/", "work", "café-app")
-        self.assertIs(zone_map.zone_for_repo(top, top + (".GIT",)), Zone.INTERNAL)
+    def test_matching_is_exact_in_letter_case_and_unicode_composition(self):
+        zone_map = with_repos({"/work/Caf\u00e9-App": "internal"})
+        exact = ("/", "work", "Caf\u00e9-App")
+        self.assertIs(zone_map.zone_for_repo(exact, exact + (".git",)), Zone.INTERNAL)
+        for top in (("/", "work", "caf\u00e9-app"), ("/", "Work", "Caf\u00e9-App"), ("/", "work", "Cafe\u0301-App")):
+            self.assertUnlisted(zone_map, top, top + (".git",))
+        self.assertUnlisted(zone_map, exact, exact + (".GIT",))
 
     def test_listed_folders_are_compared_after_the_resolver(self):
         zone_map = with_repos({"/link/example-app": "public"}, resolve=lambda path: path.replace("/link/", "/real/"))
@@ -99,6 +102,7 @@ class RepoZoneValidationTests(unittest.TestCase):
 
     def test_the_same_folder_twice_is_refused(self):
         self.assertInvalid({"/work/Example-App": "public", "/work/example-app": "internal"})
+        self.assertInvalid({"/work/Caf\u00e9-App": "public", "/work/Cafe\u0301-App": "internal"})
         self.assertInvalid({"/link/example-app": "public", "/real/example-app": "internal"},
                            resolve=lambda path: path.replace("/link/", "/real/"))
 

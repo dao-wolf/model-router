@@ -2,8 +2,10 @@
 
 The zone comes only from the zone map's `repos`, matched on the resolved paths git reports, and it is decided before
 any change is read. The repository's own settings may name programs for git to run (an external diff, a text
-converter, a file-system monitor); none of them is run. Git variables in the caller's environment are dropped, so
-they cannot point git at another repository.
+converter, a file-system monitor); none of them is run. Nor is anything read from a submodule, whose `.git` file can
+point at any repository on the disk. Git variables in the caller's environment are dropped, so they cannot point git at
+another repository. File names come through as the letters they are, so the deny-list screen sees them; git still
+quotes control characters.
 """
 from __future__ import annotations
 
@@ -17,8 +19,8 @@ from model_router.adapters.zone_files import DEFAULT_MAX_BYTES
 from model_router.domain.zones import Refusal, RefusalCode, ZonedText, ZoneMap
 
 BASE_BRANCH = "refs/heads/main"  # the full name, so a tag called main is never taken for the branch
-_SAFE = ("--no-pager", "-c", "core.fsmonitor=false", "-c", "core.quotePath=true")
-_DIFF = ("--no-color", "--no-ext-diff", "--no-textconv")
+_SAFE = ("--no-pager", "-c", "core.fsmonitor=false", "-c", "core.quotePath=false", "-c", "diff.submodule=short")
+_DIFF = ("--no-color", "--no-ext-diff", "--no-textconv", "--ignore-submodules=all")
 _TIMEOUT_SECONDS = 60
 
 

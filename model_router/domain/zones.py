@@ -95,21 +95,23 @@ def _folder_parts(name: object) -> tuple[str, ...]:
 
 
 def _repo_parts(name: object) -> tuple[str, ...]:
-    """An absolute folder written as text, as its parts: ("/", "work", "example-app"), case-folded."""
+    """An absolute folder written as text, as its parts: ("/", "work", "example-app"), spelled exactly as given."""
     if not isinstance(name, str) or not name.startswith("/") or "\\" in name:
         raise _invalid("repo folders must be absolute paths")
     parts = tuple(name.rstrip("/").split("/")[1:])
     if not parts or any(part in ("", ".", "..") for part in parts):
         raise _invalid("repo folders must be absolute paths with no empty, . or .. parts")
-    return ("/",) + tuple(fold(part) for part in parts)
+    return ("/",) + parts
 
 
 def _repos(value: object, resolve: Callable[[str], str]) -> dict[tuple[str, ...], Zone]:
     """The `repos` object: an absolute repo folder to its zone. Folders are compared after `resolve` (which follows
-    links, in the adapter), so two names for one folder are refused rather than one silently winning."""
+    links, in the adapter), so two names for one folder are refused rather than one silently winning. Names that differ
+    only in letter case or Unicode composition are refused as one folder too: a disk that ignores case reads them so."""
     if not isinstance(value, dict):
         raise _invalid("repos must be an object from a repo folder to a zone")
     repos: dict[tuple[str, ...], Zone] = {}
+    seen: set[tuple[str, ...]] = set()
     for name, zone_name in value.items():
         try:
             zone = Zone(zone_name)
@@ -117,8 +119,10 @@ def _repos(value: object, resolve: Callable[[str], str]) -> dict[tuple[str, ...]
             raise _invalid("a repo has an unknown zone") from None
         _repo_parts(name)
         parts = _repo_parts(resolve(name))
-        if parts in repos:
+        folded = tuple(fold(part) for part in parts)
+        if folded in seen:
             raise _invalid("a repo folder is listed twice")
+        seen.add(folded)
         repos[parts] = zone
     return repos
 
@@ -195,9 +199,11 @@ class ZoneMap:
     def zone_for_repo(self, top_level: Sequence[str], git_dir: Sequence[str]) -> Zone:
         """The zone of a repository's change, from its top folder and its shared git folder, both resolved and given
         as parts. A listed folder covers the repository whose git folder is that folder's own `.git`, read from that
-        folder or any folder inside it (so a worktree inside the listed folder counts). Anything else is refused."""
-        top = tuple(fold(part) for part in top_level)
-        git = tuple(fold(part) for part in git_dir)
+        folder or any folder inside it (so a worktree inside the listed folder counts). Anything else is refused.
+        Parts compare exactly, letter case and Unicode composition included, so on a disk that tells case apart another
+        folder never matches. On a disk that ignores case, git reports the spelling on the disk, so list it that way."""
+        top = tuple(top_level)
+        git = tuple(git_dir)
         for folder, zone in self.repos.items():
             if git == folder + (".git",) and top[: len(folder)] == folder:
                 return zone

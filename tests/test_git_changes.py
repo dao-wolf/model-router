@@ -4,6 +4,7 @@ import os
 import pathlib
 import sys
 import tempfile
+import unicodedata
 import unittest
 
 from model_router.adapters.git_changes import GitChangeSource
@@ -139,6 +140,16 @@ class WhichRepoTests(RepoCase):
         link.symlink_to(self.repo)
         self.assertIs(self.source(repos={str(link): "public"}).read_change(str(self.repo), staged=False).zone, Zone.PUBLIC)
 
+    def test_a_listed_folder_spelled_in_another_letter_case_is_refused(self):
+        error = self.refused(self.repo, repos={str(self.base / "EXAMPLE-APP"): "internal"})
+        self.assertIs(error.code, RefusalCode.UNLISTED_REPO)
+
+    def test_a_path_typed_in_another_letter_case_matches_on_a_disk_that_ignores_case(self):
+        typed = self.base / "EXAMPLE-APP"
+        if not typed.is_dir():
+            self.skipTest("this disk tells letter case apart, so the typed path is another folder")
+        self.assertIs(self.source().read_change(str(typed), staged=False).zone, Zone.INTERNAL)
+
     def test_a_folder_that_is_not_in_a_repo_is_refused(self):
         plain = self.base / "plain"
         plain.mkdir()
@@ -179,6 +190,52 @@ class WhichRepoTests(RepoCase):
         error = self.refused(self.repo, git_program=str(self.base / "no-such-git"))
         self.assertIs(error.code, RefusalCode.UNREADABLE)
         self.assertIn("git cannot be run", str(error))
+
+
+class FileNameTests(RepoCase):
+    """File names reach the deny-list screen as the letters they are, not as git's octal escapes."""
+
+    def test_a_file_name_with_letters_beyond_ascii_is_read_as_it_is(self):
+        commit(self.repo, "notes-caf\u00e9-canary.txt", "made-up line\n")
+        text = unicodedata.normalize("NFC", self.source().read_change(str(self.repo), staged=False).text)
+        self.assertIn("b/notes-caf\u00e9-canary.txt", text)
+        self.assertNotIn("\\303", text)
+
+    def test_a_control_character_in_a_file_name_stays_quoted(self):
+        commit(self.repo, "notes\tcanary.txt", "made-up line\n")
+        text = self.source().read_change(str(self.repo), staged=False).text
+        self.assertIn("b/notes\\tcanary.txt", text)
+        self.assertNotIn("notes\tcanary", text)
+
+
+class SubmoduleTests(RepoCase):
+    """A submodule's `.git` file can point at any repository on the disk. Reading a change reads nothing from it."""
+
+    def test_a_submodule_log_setting_reads_nothing_from_the_repository_it_points_at(self):
+        other = made_up_repo(self.base / "example-other")
+        git(other, "commit", "-q", "--allow-empty", "-m", "FOREIGN-SUBJECT-CANARY")
+        first, last = (git(other, "rev-parse", ref).strip() for ref in ("HEAD~1", "HEAD"))
+        git(self.repo, "switch", "-q", "main")
+        git(self.repo, "update-index", "--add", "--cacheinfo", f"160000,{first},sub")
+        git(self.repo, "commit", "-q", "-m", "made-up submodule")
+        git(self.repo, "switch", "-q", "-c", "topic")
+        (self.repo / "sub").mkdir(exist_ok=True)
+        write(self.repo / "sub" / ".git", f"gitdir: {other / '.git'}\n")
+        git(self.repo, "update-index", "--cacheinfo", f"160000,{last},sub")
+        commit(self.repo, "app.py", "line one\nTOPIC-CANARY-5150\n")
+        git(self.repo, "config", "diff.submodule", "log")
+        control = git(self.repo, "diff", "main", "HEAD")
+        self.assertIn("FOREIGN-SUBJECT-CANARY", control, "the control did not read the other repository, so the test proves nothing")
+        text = self.source().read_change(str(self.repo), staged=False).text
+        self.assertIn("TOPIC-CANARY-5150", text)
+        self.assertNotIn("FOREIGN-SUBJECT-CANARY", text)
+        git(self.repo, "update-index", "--cacheinfo", f"160000,{first},sub")
+        write(self.repo / "app.py", "line one\nSTAGED-CANARY-6060\n")
+        git(self.repo, "add", "app.py")
+        self.assertIn("FOREIGN-SUBJECT-CANARY", git(self.repo, "diff", "--staged"), "the staged control proves nothing")
+        staged = self.source().read_change(str(self.repo), staged=True).text
+        self.assertIn("STAGED-CANARY-6060", staged)
+        self.assertNotIn("FOREIGN-SUBJECT-CANARY", staged)
 
 
 class LimitsTests(RepoCase):

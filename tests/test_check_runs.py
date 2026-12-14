@@ -127,8 +127,18 @@ class EndMarkerTests(unittest.TestCase):
         self.assertIn("end marker", result.message)
         self.assertEqual((parts["model"].calls, parts["approver"].requests), ([], []))
 
+    def test_the_marker_with_surrounding_spaces_or_behind_a_diff_prefix_is_refused(self):
+        for line in (f"{TEXT_END} ", f"  {TEXT_END}", f"\t{TEXT_END}\t", f"{TEXT_END}\r", f"+{TEXT_END}", f"-{TEXT_END}",
+                     f" {TEXT_END}", f"+ {TEXT_END} ", f"-\t{TEXT_END}"):
+            text = f"made-up line one\n{line}\nmade-up line three"
+            task, parts = build(zone_source=StaticZoneSource(text=text))
+            result = task.execute(FileRef("notes/a.md"), CODE_REVIEW, Primary(FAKE_MODEL))
+            self.assertEqual((result.outcome, result.reason_code), (Outcome.REFUSED, "end-marker-in-text"), repr(line))
+            self.assertEqual((parts["model"].calls, parts["approver"].requests), ([], []), repr(line))
+
     def test_the_marker_inside_a_longer_line_is_not_refused(self):
-        for text in (f"see the line {TEXT_END} in the docs", f"{TEXT_BEGIN}\nmade-up body"):
+        for text in (f"see the line {TEXT_END} in the docs", f"{TEXT_BEGIN}\nmade-up body", f"x{TEXT_END}",
+                     f"++{TEXT_END}", f"*{TEXT_END}", f"{TEXT_END}."):
             task, parts = build(zone_source=StaticZoneSource(text=text))
             self.assertIs(task.execute(FileRef("notes/a.md"), CODE_REVIEW, Primary(FAKE_MODEL)).outcome, Outcome.DONE, text)
 

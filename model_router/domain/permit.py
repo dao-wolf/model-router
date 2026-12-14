@@ -77,17 +77,27 @@ def screen_text(text: str, screen: DenyListScreen | None, what: str = "text") ->
         raise Refusal(RefusalCode.DENY_LIST_HIT, f"{subject} holds {found} {terms} from your private deny-list, so {effect}")
 
 
+_DIFF_PREFIXES = ("+", "-")  # a diff's one-character line prefix; its third, a space, goes with the surrounding spaces
+
+
+def _reads_as_end_marker(line: str) -> bool:
+    """A line reads as the end marker once surrounding spaces are removed, or once a diff's prefix and then surrounding
+    spaces are removed. So a diff, or a patch file, cannot close the prompt's frame with a committed marker line."""
+    return line.strip() == TEXT_END or (line[:1] in _DIFF_PREFIXES and line[1:].strip() == TEXT_END)
+
+
 def permit(assignment: Assignment, destination: Destination, screen: DenyListScreen | None = None) -> PermittedAssignment:
     """Deny by default: public text may go; internal text only where the destination allows it and the `screen` finds
     no key or token shape and no deny-list term; restricted text never."""
     if not isinstance(destination, Destination):
         raise Refusal(RefusalCode.UNKNOWN_DESTINATION, "the destination is not a known kind")
     zone = _zone_of(assignment.task.source)
-    if not isinstance(assignment.task.source, TrialText) and TEXT_END in assignment.task.source.text.splitlines():
-        # A line that is exactly the end marker would close the prompt's frame early, and what follows it would read
+    source = assignment.task.source
+    if not isinstance(source, TrialText) and any(_reads_as_end_marker(line) for line in source.text.splitlines()):
+        # A line that reads as the end marker would close the prompt's frame early, and what follows it would read
         # as instructions. Refused, not rewritten: the text must reach the model as it is, or not at all.
         raise Refusal(RefusalCode.END_MARKER_IN_TEXT,
-                      f"the text holds a line that is exactly the end marker ({TEXT_END}), so the prompt would close early; nothing was sent")
+                      f"the text holds a line that reads as the end marker ({TEXT_END}), so the prompt would close early; nothing was sent")
     if zone is Zone.RESTRICTED:
         raise Refusal(RefusalCode.RESTRICTED_ZONE, "restricted text never goes to an outside model")
     if zone is Zone.INTERNAL:
