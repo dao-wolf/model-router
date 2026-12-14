@@ -475,6 +475,25 @@ class CheckCommandTests(CliCase):
         self.assertIn("no-deny-list", err)
         self.assertEqual(self.calls_made(), before)
 
+    def test_the_deny_list_path_in_internal_text_json_screens_the_purpose(self):
+        del self.environ["MR_PRIVACY_DENYLIST"]  # only the made-up setting points at a list
+        held = self.tree.base / "made-up-setting-denylist.txt"
+        held.write_text("# made up\nSETTING-TERM-5150\n")
+        self.config.mkdir(parents=True, exist_ok=True)
+        finding = fx.good_stream("1. a made-up finding\n", model=NEON_XHIGH)
+        self.neon_ready(finding, finding)  # one reply for the first check under each setting
+        for runners in (["agy"], []):
+            (self.config / "internal-text.json").write_text(json.dumps({"version": 1, "runners": runners, "denylist": str(held)}))
+            before = self.calls_made()
+            code, _, err = self.check("red-team", str(self.public))
+            self.assertEqual(code, 0, err)
+            self.assertEqual(self.calls_made(), before + 1)
+            code, _, err = self.check("red-team", str(self.public), purpose="about setting-term-5150")
+            self.assertEqual(code, 2)
+            self.assertIn("deny-list-hit", err)
+            self.assertNotIn("5150", err)
+            self.assertEqual(self.calls_made(), before + 1)
+
     def test_review_takes_a_purpose_too(self):
         self.doctor()
         code, _, err = self.run_main("review", str(self.public), "--purpose", LABEL)
