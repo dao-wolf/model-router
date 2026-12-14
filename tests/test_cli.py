@@ -13,7 +13,7 @@ from model_router.cli import FIX_COMMAND, main
 from model_router.domain.routing import CHECK_TYPES, TEXT_BEGIN
 from tests import agy_fixtures as fx
 from tests.fake_agy import FAKE_AGY
-from tests.support import FakeTty, NotesTree, write
+from tests.support import FakeTty, NotesTree, commit, git, made_up_repo, write
 
 MODEL = HYDROGEN.value
 VARIANT = f"{MODEL}-medium"  # what the tool calls the default model at the default effort
@@ -260,6 +260,89 @@ class InternalTextCliTests(CliCase):
         code, _, err = self.run_main("review", str(self.public))
         self.assertIn("config-invalid", err)
         self.assertEqual(self.calls_made(), 0)
+
+
+class RepoReviewCliTests(CliCase):
+    def setUp(self):
+        super().setUp()
+        self.repo = made_up_repo(self.tree.base / "example-app", "line one\nREPO-CANARY-2718\n")
+        self.listing({str(self.repo): "public"})
+
+    def listing(self, repos):
+        self.environ["MR_ZONE_MAP"] = str(self.tree.config_file(repos=repos))
+
+    def review_repo(self, *extra, typed="go\n"):
+        self.doctor()
+        before = self.calls_made()
+        code, out, err = self.run_main("review", "--repo", str(self.repo), *extra, typed=typed)
+        return code, out, err, self.calls_made() - before
+
+    def sent_text(self):
+        argv = json.loads((self.bin / "last-call.json").read_text())["argv"]
+        return argv[argv.index("-p") + 1]
+
+    def test_the_branch_change_is_sent_on_a_go_without_copying_any_file(self):
+        files_before = sorted(self.tree.base.rglob("*"))
+        code, out, err, sent = self.review_repo()
+        self.assertEqual((code, sent), (0, 1), err)
+        self.assertIn("ANSWER-CANARY-7781", out)
+        self.assertIn("+REPO-CANARY-2718", self.sent_text())
+        self.assertIn("branch change since main", err.split("Type go")[0])
+        last = json.loads(self.log_text().splitlines()[-1])
+        self.assertEqual((last["outcome"], last["zone"]), ("done", "public"))
+        self.assertNotIn("REPO-CANARY-2718", self.log_text())
+        self.assertEqual(sorted(self.tree.base.rglob("*")), files_before, "no file was copied or written beside the repo")
+
+    def test_with_staged_only_the_staged_change_is_sent(self):
+        write(self.repo / "app.py", "line one\nREPO-CANARY-2718\nSTAGED-CANARY-1414\n")
+        git(self.repo, "add", "app.py")
+        code, _, err, sent = self.review_repo("--staged")
+        self.assertEqual((code, sent), (0, 1), err)
+        self.assertIn("+STAGED-CANARY-1414", self.sent_text())
+        self.assertNotIn("+REPO-CANARY-2718", self.sent_text())
+        self.assertIn("staged change", err)
+
+    def test_an_unlisted_repo_is_refused_before_anything_is_asked(self):
+        self.listing({})
+        code, _, err, sent = self.review_repo()
+        self.assertEqual((code, sent), (2, 0))
+        self.assertIn("unlisted-repo", err)
+        self.assertNotIn("Type go", err)
+
+    def test_no_go_typed_means_nothing_is_sent(self):
+        code, _, err, sent = self.review_repo(typed="no\n")
+        self.assertEqual((code, sent), (2, 0))
+
+    def test_an_internal_repo_holding_a_token_is_refused_before_the_go(self):
+        token = "ghp_" + "d" * 36  # built at run time, so this file holds no secret shape
+        commit(self.repo, "settings.txt", f"token = {token}\n")
+        self.listing({str(self.repo): "internal"})
+        denylist = write(self.tree.base / "denylist.txt", "unrelated-term\n")
+        self.config.mkdir(parents=True, exist_ok=True)
+        (self.config / "internal-text.json").write_text(json.dumps({"version": 1, "runners": ["agy"], "denylist": str(denylist)}))
+        code, _, err, sent = self.review_repo()
+        self.assertEqual((code, sent), (2, 0))
+        self.assertIn("secret-found", err)
+        self.assertNotIn("Type go", err)
+        self.assertNotIn(token, err)
+        self.assertNotIn(token, self.log_text())
+
+    def test_a_file_and_a_repo_together_or_neither_are_refused(self):
+        for argv in (("review", str(self.public), "--repo", str(self.repo)), ("review",), ("review", str(self.public), "--staged")):
+            code, _, err = self.run_main(*argv)
+            self.assertEqual(code, 2, argv)
+            self.assertIn("refused before any call", err)
+        self.assertEqual(self.calls_made(), 0)
+
+    def test_the_help_says_what_is_not_included(self):
+        import contextlib, io
+        shown = io.StringIO()
+        with contextlib.redirect_stdout(shown), self.assertRaises(SystemExit):
+            main(["review", "--help"], environ=self.environ)
+        help_text = " ".join(shown.getvalue().split())
+        self.assertIn("Untracked files", help_text)
+        self.assertIn("are never included", help_text)
+        self.assertIn("repos", help_text)
 
 
 class ModelAndEffortTests(CliCase):

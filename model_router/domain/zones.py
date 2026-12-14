@@ -6,9 +6,9 @@ zone map is data passed in by configuration (ADR decisions 5 and 10).
 from __future__ import annotations
 
 import unicodedata
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from enum import Enum
-from typing import Mapping, Protocol, Sequence
+from typing import Callable, Mapping, Protocol, Sequence
 
 
 class Zone(Enum):
@@ -60,6 +60,10 @@ class RefusalCode(Enum):
     SECRET_FOUND = "secret-found"
     NO_DENY_LIST = "no-deny-list"
     END_MARKER_IN_TEXT = "end-marker-in-text"
+    UNLISTED_REPO = "unlisted-repo"
+    NOT_A_REPO = "not-a-repo"
+    NO_BASE = "no-base-branch"
+    NO_CHANGE = "no-change"
 
 
 class Refusal(Exception):
@@ -90,6 +94,35 @@ def _folder_parts(name: object) -> tuple[str, ...]:
     return tuple(fold(part) for part in parts)
 
 
+def _repo_parts(name: object) -> tuple[str, ...]:
+    """An absolute folder written as text, as its parts: ("/", "work", "example-app"), case-folded."""
+    if not isinstance(name, str) or not name.startswith("/") or "\\" in name:
+        raise _invalid("repo folders must be absolute paths")
+    parts = tuple(name.rstrip("/").split("/")[1:])
+    if not parts or any(part in ("", ".", "..") for part in parts):
+        raise _invalid("repo folders must be absolute paths with no empty, . or .. parts")
+    return ("/",) + tuple(fold(part) for part in parts)
+
+
+def _repos(value: object, resolve: Callable[[str], str]) -> dict[tuple[str, ...], Zone]:
+    """The `repos` object: an absolute repo folder to its zone. Folders are compared after `resolve` (which follows
+    links, in the adapter), so two names for one folder are refused rather than one silently winning."""
+    if not isinstance(value, dict):
+        raise _invalid("repos must be an object from a repo folder to a zone")
+    repos: dict[tuple[str, ...], Zone] = {}
+    for name, zone_name in value.items():
+        try:
+            zone = Zone(zone_name)
+        except ValueError:
+            raise _invalid("a repo has an unknown zone") from None
+        _repo_parts(name)
+        parts = _repo_parts(resolve(name))
+        if parts in repos:
+            raise _invalid("a repo folder is listed twice")
+        repos[parts] = zone
+    return repos
+
+
 def _string_list(value: object, what: str) -> list[str]:
     if not isinstance(value, list) or not all(isinstance(item, str) for item in value):
         raise _invalid(f"{what} must be a list of text")
@@ -98,17 +131,19 @@ def _string_list(value: object, what: str) -> list[str]:
 
 @dataclass(frozen=True)
 class ZoneMap:
-    """The configured table from folders to zones, with excluded folders and held-back names."""
+    """The configured table from folders to zones, with excluded folders and held-back names, and from repo folders to
+    zones for changes read where they are."""
 
     folders: Mapping[tuple[str, ...], Zone]
     excluded: tuple[tuple[str, ...], ...]
     held_back: tuple[str, ...]
+    repos: Mapping[tuple[str, ...], Zone] = field(default_factory=dict)
 
     VERSION = 1
-    _KEYS = frozenset({"version", "folders", "excluded_folders", "held_back_names"})
+    _KEYS = frozenset({"version", "folders", "excluded_folders", "held_back_names", "repos"})
 
     @classmethod
-    def from_dict(cls, data: object) -> "ZoneMap":
+    def from_dict(cls, data: object, resolve: Callable[[str], str] = lambda path: path) -> "ZoneMap":
         if not isinstance(data, dict):
             raise _invalid("the zone map must be an object")
         version = data.get("version")
@@ -134,7 +169,8 @@ class ZoneMap:
             raise _invalid("a held-back name is empty")
         if set(folders) & set(excluded):
             raise _invalid("a folder is both mapped and excluded")
-        return cls(folders=folders, excluded=excluded, held_back=held_back)
+        repos = _repos(data.get("repos", {}), resolve)
+        return cls(folders=folders, excluded=excluded, held_back=held_back, repos=repos)
 
     def zone_for(self, parts: Sequence[str]) -> Zone:
         """The zone of a path given as its parts below the root, or a Refusal."""
@@ -155,6 +191,17 @@ class ZoneMap:
         if best is None:
             raise Refusal(RefusalCode.UNMAPPED_FOLDER, "the folder is not in the zone map")
         return self.folders[best]
+
+    def zone_for_repo(self, top_level: Sequence[str], git_dir: Sequence[str]) -> Zone:
+        """The zone of a repository's change, from its top folder and its shared git folder, both resolved and given
+        as parts. A listed folder covers the repository whose git folder is that folder's own `.git`, read from that
+        folder or any folder inside it (so a worktree inside the listed folder counts). Anything else is refused."""
+        top = tuple(fold(part) for part in top_level)
+        git = tuple(fold(part) for part in git_dir)
+        for folder, zone in self.repos.items():
+            if git == folder + (".git",) and top[: len(folder)] == folder:
+                return zone
+        raise Refusal(RefusalCode.UNLISTED_REPO, "the repository is not listed under repos in your zone map")
 
 
 _FRONT_MATTER_FENCE = "---"
@@ -233,6 +280,15 @@ class DenyListScreen(Protocol):
 
     def secrets(self, text: str) -> int:
         """How many key or token shapes the text holds, as the privacy gate finds them. Needs no deny-list."""
+        ...
+
+
+class ChangeSource(Protocol):
+    """Port: read a repository's change where it is, with the zone the zone map's `repos` gives that repository."""
+
+    def read_change(self, repo: str, staged: bool) -> ZonedText:
+        """The committed change on the branch since it left main, or with `staged` the staged change. Untracked files
+        and unstaged changes are never included. Returns the text and its zone, or raises Refusal."""
         ...
 
 

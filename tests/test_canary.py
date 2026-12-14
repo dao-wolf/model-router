@@ -17,9 +17,10 @@ class CanaryTests(unittest.TestCase):
         self.addCleanup(self._tmp.cleanup)
         self.base = pathlib.Path(self._tmp.name)
 
-    def test_it_watches_the_real_usage_log_and_readiness_record_under_the_real_home(self):
+    def test_it_watches_the_real_usage_log_readiness_record_zone_map_and_internal_text_setting(self):
         watched = [path.relative_to(REAL_HOME).as_posix() for path in canary.REAL_STATE_FILES]
-        self.assertEqual(watched, [".local/state/model-router/usage.jsonl", ".local/state/model-router/readiness.json"])
+        self.assertEqual(watched, [".local/state/model-router/usage.jsonl", ".local/state/model-router/readiness.json",
+                                   ".config/model-router/zone-map.json", ".config/model-router/internal-text.json"])
 
     def test_a_file_that_grows_is_reported(self):
         path = self.base / "usage.jsonl"

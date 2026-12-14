@@ -51,7 +51,23 @@ The deny-list check folds accents, full-width letters, invisible marks and no-br
 
 There is no fallback. A quota or login message ends the run with one plain line: the model and effort asked for, that no other model or effort was tried, and the command to run once the allowance resets or you sign in again.
 
-A diff to review must be saved as a file inside a folder your zone map lists as public (or internal, once you allow it: see below). Anything else is refused before any call: restricted text, internal text you have not allowed, unmapped or excluded folders, held-back names, paths outside the root, links that lead out, pasted text, a missing or unknown zone map.
+A file to review must sit inside a folder your zone map lists as public (or internal, once you allow it: see below); a change in a git repository can be reviewed where it is with `--repo` (next section). Anything else is refused before any call: restricted text, internal text you have not allowed, unmapped or excluded folders, held-back names, paths outside the root, links that lead out, pasted text, a missing or unknown zone map.
+
+### Review a change where it is
+```bash
+python3 -I -B scripts/mr.py review --repo path/to/repo            # the commits on its branch since it left main
+python3 -I -B scripts/mr.py review --repo path/to/repo --staged   # what is staged
+```
+
+The router runs git in that repository itself and copies nothing. Without `--staged` it reviews the commits on the current branch since its merge-base with the branch `main` (`refs/heads/main`); with `--staged`, the staged change. Untracked files and unstaged changes are never included.
+
+The zone comes only from a `repos` list in your zone map, never from the command:
+
+```json
+"repos": {"/absolute/path/to/example-app": "public", "/absolute/path/to/example-lib": "internal"}
+```
+
+A repository is covered when its own git folder is the `.git` folder of a listed folder, and the path you give is that folder or one inside it. So a worktree inside the listed folder counts as that repository. A worktree outside the listed folder, another repository cloned inside it, a submodule, an unlisted repository, and a repository with no `main` branch are all refused before any change is read. Paths are compared after links are followed. The change then gets the same checks as a file: an internal change needs `internal-text.json` and passes the key, token and deny-list checks, restricted never goes, and the size limit is 2,000,000 bytes. Git runs without the repository's own external diff, text converters or file monitor, and without any git variables from your environment.
 
 ### Internal text (off by default)
 To let `agy` review files from private repos:
@@ -65,7 +81,7 @@ Before an internal file is sent, the router runs two of the privacy gate's own c
 python3 -I -B -m unittest discover -s tests -t .
 ```
 
-The tests make no live call. They move `HOME` to a temporary folder before any test runs, and a canary fails the run if your real usage log or readiness record (under `~/.local/state/model-router/`) changed size or modification time meanwhile. If you ran the router during the tests, re-run them.
+The tests make no live call. They move `HOME` to a temporary folder before any test runs, and a canary fails the run if your real usage log or readiness record (under `~/.local/state/model-router/`), or your zone map or `internal-text.json` (under `~/.config/model-router/`), changed size or modification time meanwhile. If you ran the router during the tests, re-run them. The repositories the tests read are made up in a temporary folder.
 
 ## Privacy gate
 `scripts/privacy_gate.py` helps catch personal data before it reaches this public repo. It checks for email addresses, home paths and three secret shapes only (AWS access key ids, GitHub tokens and private-key headers; other vendors' keys are not recognised), plus an optional personal deny-list that lives outside the repo (`MR_PRIVACY_DENYLIST`, default `~/.config/model-router/privacy-denylist.txt`, one term per line). Run it with `python3 scripts/privacy_gate.py`, or `--generic-only` without a deny-list. `sh scripts/install-hooks.sh` installs a pre-commit and a commit-message hook that run it, and needs a deny-list; without one, use `sh scripts/install-hooks.sh --generic-only`. Client-side hooks can be skipped (`--no-verify`, merges and cherry-picks) and a fresh clone has none, so the gate is a safety net, not a guarantee.

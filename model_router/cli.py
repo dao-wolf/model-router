@@ -11,6 +11,7 @@ from typing import Mapping, TextIO
 
 from model_router.adapters.agy_cli import HYDROGEN, NEON, RUNNER_ID, AgyCli, parse_variant, variant_name
 from model_router.adapters.deny_list import DenyListFile, default_denylist
+from model_router.adapters.git_changes import GitChangeSource
 from model_router.adapters.instruction_files import load_check_type
 from model_router.adapters.settings import config_dir, load_allowed_models, load_internal_text, state_dir
 from model_router.adapters.state_files import JsonReadinessStore, KeyedHasher, SystemClock
@@ -18,7 +19,7 @@ from model_router.adapters.terminal_go import TerminalGo
 from model_router.adapters.usage_jsonl import JsonlUsageLog
 from model_router.adapters.zone_files import load_zone_config
 from model_router.app.doctor import BatchReport, check_readiness, check_readiness_batch
-from model_router.app.run_task import FileRef, RunResult, RunTask
+from model_router.app.run_task import FileRef, RepoRef, RunResult, RunTask
 from model_router.domain.models import AllowedModels, Effort, ModelId
 from model_router.domain.outcome import Outcome
 from model_router.domain.routing import CHECK_TYPES, CODE_REVIEW, TEXT_BEGIN, TEXT_END, Primary
@@ -51,8 +52,16 @@ def _parser() -> argparse.ArgumentParser:
     commands = parser.add_subparsers(dest="command", required=True)
     purpose = (f"what this run is for, in at most {MAX_PURPOSE_CHARS} characters; kept only in your local usage log, "
                "after the same key, token and deny-list checks as internal text, and never sent")
-    review = commands.add_parser("review", help="send one file for code review")
-    review.add_argument("file")
+    review = commands.add_parser(
+        "review", help="send one file, or a repository's change where it is, for code review",
+        description="Reviews one file under your zone map's root, or with --repo the change in a git repository that "
+                    "`repos` in your zone map lists, read where it is: nothing is copied. The zone comes from that "
+                    "list, never from the command. Untracked files and unstaged changes are never included.",
+    )
+    review.add_argument("file", nargs="?", help="a file under your zone map's root")
+    review.add_argument("--repo", metavar="PATH", help="a folder in a listed git repository: review the commits on its "
+                        "branch since it left main (from their merge-base with the branch main)")
+    review.add_argument("--staged", action="store_true", help="with --repo, review what is staged instead")
     review.add_argument("--purpose", default="", help=purpose)
     check = commands.add_parser(
         "check", help="send one file for one check type, by default to " f"{CHECK_MODEL.value} at {CHECK_EFFORT.value}",
@@ -127,6 +136,10 @@ def main(argv: list[str], environ: Mapping[str, str] | None = None, stdin: TextI
         return _print_instruction(args.type, stdout, stderr)
     checking = args.command == "check"
     try:
+        if args.command == "review" and (args.file is None) == (args.repo is None):
+            raise ValueError("review takes a file or --repo, not both and not neither")
+        if args.command == "review" and args.staged and args.repo is None:
+            raise ValueError("--staged goes with --repo")
         model_id = ModelId(args.model or (CHECK_MODEL if checking else DEFAULT_MODEL).value)
         effort = Effort(args.effort or (CHECK_EFFORT if checking else DEFAULT_EFFORT).value)
         use_case = load_check_type(args.type) if checking else CODE_REVIEW
@@ -151,6 +164,7 @@ def main(argv: list[str], environ: Mapping[str, str] | None = None, stdin: TextI
             hasher=KeyedHasher(config / "log-key"), approver=TerminalGo(stdin, stderr), readiness=store,
             new_id=lambda: secrets.token_hex(6), fix_command=fix,
             screen=DenyListFile(internal.denylist or default_denylist(environ)),
+            changes=GitChangeSource(zone_source.zone_map, environ=environ),
         )
         policy = Primary(model_id, effort=effort)
     except (Refusal, ValueError) as error:
@@ -167,7 +181,9 @@ def main(argv: list[str], environ: Mapping[str, str] | None = None, stdin: TextI
         report = check_readiness(run_task=run_task, model=model, store=store, clock=clock, policy=policy, fix_command=fix)
         print(report.message, file=stderr)
         return EXIT_OK if report.ready else EXIT_NOT_SENT
-    result = run_task.execute(FileRef(args.file), use_case, policy, purpose=purpose)
+    repo = getattr(args, "repo", None)
+    source = RepoRef(repo, staged=args.staged) if repo is not None else FileRef(args.file)
+    result = run_task.execute(source, use_case, policy, purpose=purpose)
     print(f"{result.message} (run {result.run_id})", file=stderr)
     if not result.log_ok:
         print("warning: the usage log could not be written for this run", file=stderr)

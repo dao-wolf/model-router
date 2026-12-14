@@ -167,3 +167,19 @@ class StaticZoneSource:
     def read_zoned(self, path):
         self.paths.append(path)
         return ZonedText(zone=self.zone, text=self.text)
+
+
+class StaticChangeSource:
+    """A pretend change source: one made-up change, or a refusal."""
+
+    def __init__(self, zone=Zone.PUBLIC, text="a made-up branch change", raises=None):
+        self.zone = zone
+        self.text = text
+        self.raises = raises
+        self.calls = []
+
+    def read_change(self, repo, staged):
+        self.calls.append((repo, staged))
+        if self.raises is not None:
+            raise self.raises
+        return ZonedText(zone=self.zone, text=self.text)

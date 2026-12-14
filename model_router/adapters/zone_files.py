@@ -43,6 +43,11 @@ class FileZoneSource:
         self._zone_map = zone_map
         self._max_bytes = max_bytes
 
+    @property
+    def zone_map(self) -> ZoneMap:
+        """The zone map this source applies, for the other sources that read under the same configuration."""
+        return self._zone_map
+
     def read_zoned(self, path: str) -> ZonedText:
         try:
             root_real = os.path.realpath(self._root, strict=True)
@@ -113,7 +118,7 @@ def load_zone_config(path: Path | str, forbidden_inside: Path | str = _REPO_ROOT
     if not isinstance(data, dict):
         raise Refusal(RefusalCode.ZONE_MAP_INVALID, "the zone configuration must be an object")
     root = data.pop("root", None)
-    zone_map = ZoneMap.from_dict(data)  # a version problem is reported before a root problem
+    zone_map = ZoneMap.from_dict(data, resolve=os.path.realpath)  # a version problem is reported before a root problem
     if not isinstance(root, str) or not os.path.isabs(root):
         raise Refusal(RefusalCode.ZONE_MAP_INVALID, "the zone configuration needs an absolute `root`")
     return FileZoneSource(root, zone_map)

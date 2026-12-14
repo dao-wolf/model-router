@@ -1,5 +1,6 @@
 """Test package set-up, run once before any test: HOME moves to a temporary folder, so nothing can reach the real one by
-accident, and the canary fails the run if the router's real usage log or readiness record changed size."""
+accident, and the canary fails the run if the router's real usage log, readiness record, zone map or internal-text setting
+changed size or modification time."""
 import atexit
 import os
 import shutil

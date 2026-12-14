@@ -1,4 +1,5 @@
-"""A canary for the test run: the router's real usage log and readiness record must not change while the tests run.
+"""A canary for the test run: the router's real usage log, readiness record, zone map and internal-text setting must not
+change while the tests run.
 
 The real home folder comes from the password database, not from HOME, because the tests move HOME to a temporary
 folder (see `tests/__init__.py`). A test that wrote to the real files would change their size or modification time, and the run then fails.
@@ -12,7 +13,10 @@ import sys
 from typing import Iterable, Mapping
 
 REAL_HOME = pathlib.Path(pwd.getpwuid(os.getuid()).pw_dir)
-REAL_STATE_FILES = tuple(REAL_HOME / ".local" / "state" / "model-router" / name for name in ("usage.jsonl", "readiness.json"))
+REAL_STATE_FILES = (
+    *(REAL_HOME / ".local" / "state" / "model-router" / name for name in ("usage.jsonl", "readiness.json")),
+    *(REAL_HOME / ".config" / "model-router" / name for name in ("zone-map.json", "internal-text.json")),
+)
 
 
 Reading = tuple[int, int] | None  # (size in bytes, modification time in nanoseconds), or None when the file is not there

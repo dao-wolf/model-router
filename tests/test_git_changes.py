@@ -1,0 +1,239 @@
+"""The git adapter for the ChangeSource port, against made-up repositories built in a temporary folder with the real git."""
+import json
+import os
+import pathlib
+import sys
+import tempfile
+import unittest
+
+from model_router.adapters.git_changes import GitChangeSource
+from model_router.adapters.zone_files import load_zone_config
+from model_router.domain.zones import Refusal, RefusalCode, Zone, ZoneMap
+from tests.support import GIT_ENV, commit, fixture_zone_map_dict, git, made_up_repo, write
+
+
+class RepoCase(unittest.TestCase):
+    """A made-up repository `example-app`: main has one commit, then the branch `feature` adds a line."""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.base = pathlib.Path(os.path.realpath(self._tmp.name))
+        self.repo = made_up_repo(self.base / "example-app")
+
+    def source(self, repos=None, max_bytes=None, environ=None, git_program=None):
+        data = fixture_zone_map_dict()
+        data["repos"] = {str(self.repo): "internal"} if repos is None else repos
+        zone_map = ZoneMap.from_dict(data, resolve=os.path.realpath)
+        kwargs = {} if max_bytes is None else {"max_bytes": max_bytes}
+        if git_program is not None:
+            kwargs["git"] = git_program
+        return GitChangeSource(zone_map, environ=GIT_ENV if environ is None else environ, **kwargs)
+
+    def refused(self, path, staged=False, **kwargs):
+        with self.assertRaises(Refusal) as caught:
+            self.source(**kwargs).read_change(str(path), staged)
+        return caught.exception
+
+
+class BranchChangeTests(RepoCase):
+    def test_the_branch_change_since_main_is_read_with_the_repos_zone(self):
+        change = self.source().read_change(str(self.repo), staged=False)
+        self.assertIs(change.zone, Zone.INTERNAL)
+        self.assertIn("+line two BRANCH-CANARY-1001", change.text)
+        self.assertIn("app.py", change.text)
+
+    def test_commits_made_on_main_after_the_branch_left_are_not_included(self):
+        git(self.repo, "switch", "-q", "main")
+        commit(self.repo, "main-only.txt", "MAIN-ONLY-CANARY\n")
+        git(self.repo, "switch", "-q", "feature")
+        text = self.source().read_change(str(self.repo), staged=False).text
+        self.assertIn("BRANCH-CANARY-1001", text)
+        self.assertNotIn("MAIN-ONLY-CANARY", text)
+
+    def test_staged_unstaged_and_untracked_work_is_not_in_the_branch_change(self):
+        write(self.repo / "app.py", "line one\nline two BRANCH-CANARY-1001\nSTAGED-CANARY\n")
+        git(self.repo, "add", "app.py")
+        write(self.repo / "app.py", "line one\nline two BRANCH-CANARY-1001\nSTAGED-CANARY\nUNSTAGED-CANARY\n")
+        write(self.repo / "untracked.txt", "UNTRACKED-CANARY\n")
+        text = self.source().read_change(str(self.repo), staged=False).text
+        self.assertIn("BRANCH-CANARY-1001", text)
+        for left_out in ("STAGED-CANARY", "UNSTAGED-CANARY", "UNTRACKED-CANARY"):
+            self.assertNotIn(left_out, text)
+
+    def test_a_folder_inside_the_repo_reads_the_whole_repos_change(self):
+        (self.repo / "src").mkdir()
+        self.assertIn("BRANCH-CANARY-1001", self.source().read_change(str(self.repo / "src"), staged=False).text)
+
+    def test_a_branch_with_nothing_since_main_has_no_change(self):
+        git(self.repo, "switch", "-q", "main")
+        error = self.refused(self.repo)
+        self.assertIs(error.code, RefusalCode.NO_CHANGE)
+        self.assertIn("no commits on this branch since main", str(error))
+
+    def test_a_repo_without_a_branch_named_main_is_refused(self):
+        git(self.repo, "branch", "-q", "-m", "main", "trunk")
+        error = self.refused(self.repo)
+        self.assertIs(error.code, RefusalCode.NO_BASE)
+        self.assertIn("main", str(error))
+
+    def test_a_tag_named_main_is_not_taken_for_the_branch(self):
+        git(self.repo, "branch", "-q", "-m", "main", "trunk")
+        git(self.repo, "tag", "main", "feature")
+        self.assertIs(self.refused(self.repo).code, RefusalCode.NO_BASE)
+
+
+class StagedChangeTests(RepoCase):
+    def test_only_the_staged_change_is_read(self):
+        write(self.repo / "app.py", "line one\nline two BRANCH-CANARY-1001\nSTAGED-CANARY\n")
+        git(self.repo, "add", "app.py")
+        write(self.repo / "app.py", "line one\nline two BRANCH-CANARY-1001\nSTAGED-CANARY\nUNSTAGED-CANARY\n")
+        write(self.repo / "untracked.txt", "UNTRACKED-CANARY\n")
+        change = self.source().read_change(str(self.repo), staged=True)
+        self.assertIs(change.zone, Zone.INTERNAL)
+        self.assertIn("+STAGED-CANARY", change.text)
+        for left_out in ("+line two BRANCH-CANARY-1001", "UNSTAGED-CANARY", "UNTRACKED-CANARY"):
+            self.assertNotIn(left_out, change.text)
+
+    def test_nothing_staged_means_no_change(self):
+        error = self.refused(self.repo, staged=True)
+        self.assertIs(error.code, RefusalCode.NO_CHANGE)
+        self.assertIn("nothing is staged", str(error))
+
+
+class WhichRepoTests(RepoCase):
+    def test_an_unlisted_repo_is_refused(self):
+        self.assertIs(self.refused(self.repo, repos={}).code, RefusalCode.UNLISTED_REPO)
+
+    def test_the_zone_comes_from_the_map(self):
+        change = self.source(repos={str(self.repo): "public"}).read_change(str(self.repo), staged=False)
+        self.assertIs(change.zone, Zone.PUBLIC)
+
+    def test_a_worktree_inside_the_repo_folder_counts_as_the_repo(self):
+        worktree = self.repo / ".claude" / "worktrees" / "example-wt"
+        git(self.repo, "worktree", "add", "-q", "-b", "example-wt", str(worktree), "feature")
+        commit(worktree, "wt.txt", "WORKTREE-CANARY\n")
+        change = self.source().read_change(str(worktree), staged=False)
+        self.assertIs(change.zone, Zone.INTERNAL)
+        self.assertIn("WORKTREE-CANARY", change.text)
+
+    def test_a_worktree_outside_the_repo_folder_is_refused(self):
+        worktree = self.base / "example-app-wt"
+        git(self.repo, "worktree", "add", "-q", "-b", "example-wt", str(worktree), "feature")
+        self.assertIs(self.refused(worktree).code, RefusalCode.UNLISTED_REPO)
+
+    def test_another_repo_inside_the_listed_folder_is_refused(self):
+        other = self.repo / "vendor" / "example-other"
+        other.mkdir(parents=True)
+        git(other, "init", "-q")
+        commit(other, "other.txt", "OTHER-CANARY\n")
+        self.assertIs(self.refused(other).code, RefusalCode.UNLISTED_REPO)
+
+    def test_a_link_to_the_repo_is_followed_to_where_it_really_is(self):
+        link = self.base / "example-link"
+        link.symlink_to(self.repo)
+        self.assertIs(self.source().read_change(str(link), staged=False).zone, Zone.INTERNAL)
+
+    def test_a_listed_folder_given_through_a_link_matches_the_real_repo(self):
+        link = self.base / "example-link"
+        link.symlink_to(self.repo)
+        self.assertIs(self.source(repos={str(link): "public"}).read_change(str(self.repo), staged=False).zone, Zone.PUBLIC)
+
+    def test_a_folder_that_is_not_in_a_repo_is_refused(self):
+        plain = self.base / "plain"
+        plain.mkdir()
+        error = self.refused(plain, repos={str(plain): "public"})
+        self.assertIs(error.code, RefusalCode.NOT_A_REPO)
+        self.assertIn("not inside a git repository", str(error))
+
+    def test_a_path_with_no_folder_is_refused(self):
+        error = self.refused(self.base / "missing")
+        self.assertIs(error.code, RefusalCode.NOT_A_REPO)
+        self.assertIn("no folder at that path", str(error))
+        self.assertIs(self.refused(self.repo / "app.py").code, RefusalCode.NOT_A_REPO)
+
+    def test_git_variables_from_the_callers_environment_are_ignored(self):
+        elsewhere = self.base / "elsewhere"
+        elsewhere.mkdir()
+        git(elsewhere, "init", "-q")
+        commit(elsewhere, "e.txt", "ELSEWHERE-CANARY\n")
+        environ = {**GIT_ENV, "GIT_DIR": str(elsewhere / ".git"), "GIT_WORK_TREE": str(elsewhere)}
+        text = self.source(environ=environ).read_change(str(self.repo), staged=False).text
+        self.assertIn("BRANCH-CANARY-1001", text)
+        self.assertNotIn("ELSEWHERE-CANARY", text)
+
+    def test_what_git_reports_is_resolved_before_it_is_matched(self):
+        link = self.base / "example-link"
+        link.symlink_to(self.repo)
+        fake = write(self.base / "fake-git.py", (
+            f"#!{sys.executable}\nimport sys\nargs = sys.argv[1:]\n"
+            f"if 'rev-parse' in args: print({str(link)!r}); print({str(link / '.git')!r})\n"
+            "elif 'merge-base' in args: print('0' * 40)\n"
+            "else: print('diff --git a/x b/x made-up REPORTED-CANARY')\n"))
+        fake.chmod(0o755)
+        change = self.source(git_program=str(fake)).read_change(str(self.repo), staged=False)
+        self.assertIs(change.zone, Zone.INTERNAL)
+        self.assertIn("REPORTED-CANARY", change.text)
+
+    def test_a_git_that_cannot_be_run_refuses(self):
+        error = self.refused(self.repo, git_program=str(self.base / "no-such-git"))
+        self.assertIs(error.code, RefusalCode.UNREADABLE)
+        self.assertIn("git cannot be run", str(error))
+
+
+class LimitsTests(RepoCase):
+    def test_a_change_over_the_size_limit_is_refused(self):
+        commit(self.repo, "big.txt", "made-up line\n" * 200)
+        error = self.refused(self.repo, max_bytes=500)
+        self.assertIs(error.code, RefusalCode.TOO_LARGE)
+        self.assertIn("500", str(error))
+
+    def test_a_change_at_the_limit_is_read(self):
+        size = len(self.source().read_change(str(self.repo), staged=False).text.encode("utf-8"))
+        self.assertIn("BRANCH-CANARY-1001", self.source(max_bytes=size).read_change(str(self.repo), staged=False).text)
+        self.assertIs(self.refused(self.repo, max_bytes=size - 1).code, RefusalCode.TOO_LARGE)
+
+    def test_a_change_that_is_not_utf8_text_is_refused(self):
+        (self.repo / "latin.txt").write_bytes(b"caf\xe9 made-up\n")
+        git(self.repo, "add", "latin.txt")
+        git(self.repo, "commit", "-q", "-m", "made-up latin-1 text")
+        self.assertIs(self.refused(self.repo).code, RefusalCode.UNREADABLE)
+
+
+class RepoConfigRunsNoProgramTests(RepoCase):
+    """A repository's own settings can name programs for git to run. Reading a change must run none of them."""
+
+    def test_no_external_diff_textconv_or_monitor_runs(self):
+        write(self.repo / ".gitattributes", "*.py diff=example\n")
+        git(self.repo, "add", ".gitattributes")
+        git(self.repo, "commit", "-q", "-m", "made-up attributes")
+        write(self.repo / "app.py", "line one\nline two BRANCH-CANARY-1001\nSTAGED-CANARY\n")
+        git(self.repo, "add", "app.py")
+        marker = self.base / "ran.txt"
+        script = write(self.base / "tool.py", f"open({str(marker)!r}, 'a').write('ran\\n')\n")
+        command = f"{sys.executable} {script}"
+        for key in ("diff.external", "diff.example.textconv", "core.fsmonitor"):
+            git(self.repo, "config", key, command)
+        self.assertIn("BRANCH-CANARY-1001", self.source().read_change(str(self.repo), staged=False).text)
+        self.assertIn("STAGED-CANARY", self.source().read_change(str(self.repo), staged=True).text)
+        self.assertFalse(marker.exists(), "a program named in the repository's settings was run")
+        git(self.repo, "diff", "HEAD~1", "HEAD")  # control: a plain git diff does run them
+        self.assertTrue(marker.exists(), "the control did not run the program, so the test proves nothing")
+
+
+class ZoneConfigFileTests(unittest.TestCase):
+    def test_the_zone_configuration_file_resolves_listed_repo_folders(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = pathlib.Path(os.path.realpath(tmp))
+            (base / "real-app").mkdir()
+            (base / "link-app").symlink_to(base / "real-app")
+            data = fixture_zone_map_dict()
+            data.update(root=str(base), repos={str(base / "link-app"): "public"})
+            config = write(base / "zone-map.json", json.dumps(data))
+            zone_map = load_zone_config(config).zone_map
+            real = (base / "real-app").parts
+            self.assertIs(zone_map.zone_for_repo(real, real + (".git",)), Zone.PUBLIC)
+
+
+if __name__ == "__main__":
+    unittest.main()

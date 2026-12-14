@@ -4,7 +4,7 @@ import unittest
 from dataclasses import replace
 
 from model_router.app.ports import GoRequest
-from model_router.app.run_task import FileRef, RunTask
+from model_router.app.run_task import FileRef, RepoRef, RunTask
 from model_router.domain.models import AllowedModels, Effort
 from model_router.domain.outcome import Outcome
 from model_router.domain.readiness import ReadinessRecord
@@ -24,6 +24,7 @@ from tests.fakes import (
     MemoryLog,
     FakeScreen,
     MemoryReadiness,
+    StaticChangeSource,
     StaticZoneSource,
     UnwritableReadiness,
     ready_record,
@@ -33,7 +34,8 @@ from tests.support import NotesTree, fixture_zone_map_dict, write
 FIX = "model-router doctor"
 
 
-def build(model=None, zone_source=None, approver=None, log=None, readiness=None, allowed=None, canary_text="a made-up diff", screen=None):
+def build(model=None, zone_source=None, approver=None, log=None, readiness=None, allowed=None, canary_text="a made-up diff", screen=None,
+          changes=None):
     model = model or FakeModel()
     parts = dict(
         zone_source=zone_source or StaticZoneSource(text=canary_text),
@@ -48,11 +50,79 @@ def build(model=None, zone_source=None, approver=None, log=None, readiness=None,
         fix_command=FIX,
         screen=screen,
     )
+    if changes is not None:
+        parts["changes"] = changes
     return RunTask(**parts), parts
 
 
 def review(task, path="notes/a.md"):
     return task.execute(FileRef(path), CODE_REVIEW, Primary(FAKE_MODEL))
+
+
+class RepoChangeTests(unittest.TestCase):
+    REPO = "/work/example-app"
+
+    def run_repo(self, staged=False, changes=None, model=None, screen=None):
+        changes = changes or StaticChangeSource(text="a made-up branch change REPO-CANARY-2718")
+        task, parts = build(model=model, changes=changes, screen=screen)
+        return task.execute(RepoRef(self.REPO, staged=staged), CODE_REVIEW, Primary(FAKE_MODEL)), parts, changes
+
+    def test_a_repos_branch_change_is_read_where_it_is_and_sent_on_a_go(self):
+        result, parts, changes = self.run_repo()
+        self.assertIs(result.outcome, Outcome.DONE)
+        self.assertEqual(changes.calls, [(self.REPO, False)])
+        self.assertEqual(parts["zone_source"].paths, [])
+        (request,) = parts["approver"].requests
+        self.assertEqual((request.source, request.zone), ("branch change since main", "public"))
+        (call,) = parts["model"].calls
+        self.assertIn("REPO-CANARY-2718", call.prompt)
+        self.assertEqual([r.zone for r in parts["log"].records], ["public", "public"])
+
+    def test_the_staged_change_is_asked_for_and_named_on_the_go(self):
+        result, parts, changes = self.run_repo(staged=True)
+        self.assertIs(result.outcome, Outcome.DONE)
+        self.assertEqual(changes.calls, [(self.REPO, True)])
+        self.assertEqual(parts["approver"].requests[0].source, "staged change")
+
+    def test_a_refusal_from_the_change_source_ends_the_run_before_the_go(self):
+        changes = StaticChangeSource(raises=Refusal(RefusalCode.UNLISTED_REPO, "made-up: not listed"))
+        result, parts, _ = self.run_repo(changes=changes)
+        self.assertEqual((result.outcome, result.reason_code), (Outcome.REFUSED, "unlisted-repo"))
+        self.assertEqual((parts["approver"].requests, parts["model"].calls), ([], []))
+        self.assertEqual([r.outcome for r in parts["log"].records], ["refused"])
+
+    def test_an_internal_change_gets_the_same_screen_as_an_internal_file(self):
+        model = FakeModel()
+        model.destination = replace(FakeModel.destination, allows_internal=True)
+        screen = FakeScreen(secrets=1)
+        changes = StaticChangeSource(zone=Zone.INTERNAL, text="internal change REPO-CANARY-2718")
+        result, parts, _ = self.run_repo(changes=changes, model=model, screen=screen)
+        self.assertEqual((result.outcome, result.reason_code), (Outcome.REFUSED, "secret-found"))
+        self.assertIn("REPO-CANARY-2718", screen.secrets_seen[0])
+        self.assertEqual((parts["approver"].requests, parts["model"].calls), ([], []))
+
+    def test_an_internal_change_is_refused_where_internal_text_is_not_allowed(self):
+        changes = StaticChangeSource(zone=Zone.INTERNAL)
+        result, parts, _ = self.run_repo(changes=changes, screen=FakeScreen())
+        self.assertEqual((result.outcome, result.reason_code), (Outcome.REFUSED, "internal-not-allowed"))
+
+    def test_a_restricted_repo_is_always_refused(self):
+        model = FakeModel()
+        model.destination = replace(FakeModel.destination, allows_internal=True)
+        result, parts, _ = self.run_repo(changes=StaticChangeSource(zone=Zone.RESTRICTED), model=model, screen=FakeScreen())
+        self.assertEqual((result.outcome, result.reason_code), (Outcome.REFUSED, "restricted-zone"))
+        self.assertEqual(parts["model"].calls, [])
+
+    def test_without_a_change_source_a_repo_change_is_refused(self):
+        task, parts = build()
+        result = task.execute(RepoRef(self.REPO), CODE_REVIEW, Primary(FAKE_MODEL))
+        self.assertEqual((result.outcome, result.reason_code), (Outcome.REFUSED, "unknown-source"))
+        self.assertEqual(parts["approver"].requests, [])
+
+    def test_a_file_is_still_named_as_a_file_on_the_go(self):
+        task, parts = build(changes=StaticChangeSource())
+        self.assertIs(review(task).outcome, Outcome.DONE)
+        self.assertEqual(parts["approver"].requests[0].source, "file")
 
 
 class InternalTextTests(unittest.TestCase):

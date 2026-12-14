@@ -15,6 +15,8 @@ The model router's domain language. Code, tests and docs use these words. Keep t
 | Deny-list screen | The checks an internal text must pass before it goes (`DenyListScreen`): the privacy gate's key and token shapes, then the user's private deny-list, with the gate's own code. It says how many matched, never what; any match refuses the text |
 | Internal-text setting | The user's `internal-text.json`: which runners may take internal text, and where the deny-list is. No file means none |
 | Zone map | The configured table from folders to zones, with its excluded folders and held-back names; passed in by configuration, never stored in this repo |
+| Repo zones | The zone map's `repos`: an absolute repo folder to its zone, for changes reviewed where they are. Anything not listed is refused |
+| Change source | Where a repository's change is read where it is (`ChangeSource`): the commits on the branch since main, or the staged change, with the zone from the repo zones. Untracked files and unstaged changes are never included |
 | Refusal | The decision that a task may not go to a destination |
 | Tools off | The rule that a model may use none of its own tools; each adapter turns it into its CLI's flags |
 | Void reply | A reply that shows any event outside the adapter's allowed list; it is discarded and doesn't count |

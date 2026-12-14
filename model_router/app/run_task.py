@@ -17,7 +17,16 @@ from model_router.domain.permit import PermittedAssignment, permit, screen_text
 from model_router.domain.readiness import ReadinessRecord, ReadinessStore, ReadinessWriteError, readiness_problem, version_problem
 from model_router.domain.routing import Primary, Run, Task, UseCase
 from model_router.domain.usage import CallRecord, Clock, Hasher, LogWriteError, Purpose, UsageLog
-from model_router.domain.zones import DenyListScreen, PastedText, Refusal, RefusalCode, TrialText, ZonedText, ZoneSource
+from model_router.domain.zones import (
+    ChangeSource,
+    DenyListScreen,
+    PastedText,
+    Refusal,
+    RefusalCode,
+    TrialText,
+    ZonedText,
+    ZoneSource,
+)
 
 _STOPS_LATER_RUNS = {Outcome.RATE_LIMITED: "rate-limited", Outcome.LOGIN_EXPIRED: "login-expired"}
 
@@ -27,6 +36,18 @@ class FileRef:
     """A file to read through the zone source."""
 
     path: str
+
+
+@dataclass(frozen=True)
+class RepoRef:
+    """A repository's change, read where it is through the change source: the branch since main, or what is staged."""
+
+    path: str
+    staged: bool = False
+
+    @property
+    def described(self) -> str:
+        return "staged change" if self.staged else "branch change since main"
 
 
 @dataclass(frozen=True)
@@ -56,6 +77,7 @@ class RunTask:
         new_id: IdSource,
         fix_command: str,
         screen: DenyListScreen | None = None,
+        changes: ChangeSource | None = None,
     ) -> None:
         self._zones = zone_source
         self._model = model
@@ -68,6 +90,7 @@ class RunTask:
         self._new_id = new_id
         self._fix = fix_command
         self._screen = screen  # internal text is refused without one
+        self._changes = changes  # a repository's change is refused without one
 
     def with_approver(self, approver: Approver) -> "RunTask":
         """The same use case, asking a different approver."""
@@ -87,7 +110,7 @@ class RunTask:
 
     def execute(
         self,
-        source: FileRef | TrialText | PastedText | ZonedText,
+        source: FileRef | RepoRef | TrialText | PastedText | ZonedText,
         use_case: UseCase,
         policy: Primary,
         *,
@@ -100,12 +123,18 @@ class RunTask:
         self._log_ok = True
         caps = self._model.capabilities
         permitted: PermittedAssignment | None = None
+        described = "file"
         try:
             if purpose.text:
                 screen_text(purpose.text, self._screen, "purpose")  # before anything is read, asked or logged
             run.purpose = purpose.text
             if isinstance(source, FileRef):
                 source = self._zones.read_zoned(source.path)
+            elif isinstance(source, RepoRef):
+                if self._changes is None:
+                    raise Refusal(RefusalCode.UNKNOWN_SOURCE, "no change source is set up")
+                described = source.described
+                source = self._changes.read_change(source.path, source.staged)
             run.task = Task(use_case=use_case, source=source)
             (assignment,) = policy.assign(run.task)
             permitted = permit(assignment, self._model.destination, self._screen)
@@ -121,7 +150,7 @@ class RunTask:
             if problem is not None:
                 return self._finish(run, permitted, policy, Outcome.NOT_READY, problem.reason_code, f"{problem.reason}. Fix: {problem.fix}")
         try:
-            go = self._approver.ask(self._go_request(permitted, policy, run.purpose))
+            go = self._approver.ask(self._go_request(permitted, policy, run.purpose, described))
         except Refusal as refusal:
             return self._finish(run, permitted, policy, Outcome.REFUSED, refusal.code.value, f"refused: {refusal}")
         if not go:
@@ -161,7 +190,7 @@ class RunTask:
                     f"was tried. Sign in again, then run: {self._fix}")
         return f"{failure.outcome.value}: {failure.reason_code or 'no reason given'}"
 
-    def _go_request(self, permitted: PermittedAssignment, policy: Primary, purpose: str = "") -> GoRequest:
+    def _go_request(self, permitted: PermittedAssignment, policy: Primary, purpose: str = "", described: str = "file") -> GoRequest:
         destination = permitted.destination
         task = permitted.assignment.task
         return GoRequest(
@@ -169,7 +198,7 @@ class RunTask:
             runner_id=self._model.capabilities.runner_id, model=permitted.model.value, effort=permitted.effort.value,
             zone=permitted.zone.value,
             text_chars=len(task.source.text), policy=policy.name, use_case=task.use_case.name,
-            source=f"trial text {task.source.name}" if isinstance(task.source, TrialText) else "file",
+            source=f"trial text {task.source.name}" if isinstance(task.source, TrialText) else described,
             purpose=purpose,
         )
 
