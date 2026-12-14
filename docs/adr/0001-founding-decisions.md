@@ -1,6 +1,9 @@
 # ADR 0001: Founding decisions for the model router
 
-**Status: accepted. Revision 8, 14 Dec 2026 (UTC): internal text may go to `agy` where the user's own setting allows it, after a deny-list check.** The zone map is configuration passed in at run time, never stored in this repo (decisions 5 and 10).
+**Status: accepted. Revision 9, 14 Dec 2026 (UTC): eight models and effort levels passed their readiness checks live, on one go.** The zone map is configuration passed in at run time, never stored in this repo (decisions 5 and 10).
+
+Revision 9 change:
+- The batch `doctor` of revision 7 ran live on `agy` 1.5.30: `gemini-4-neon` at medium, high and xhigh, `gemini-4-carbon` at medium and high, and `gemini-4-hydrogen` at medium, high and xhigh all passed both calls on one typed go, and the self-updater stayed off (recorded in [`docs/evidence/agy-live-run-2026-12-14.md`](../evidence/agy-live-run-2026-12-14.md)). The `low` levels are not checked, so they stay refused.
 
 Revision 8 changes (slice 3):
 - Open question 1 is answered for one runner. The Gemini runner (`agy`) may receive internal text, for example files from private repos copied into a folder the user's zone map marks internal, but only when the user's own `internal-text.json` lists it. The default is no runner, and restricted text still never goes.
