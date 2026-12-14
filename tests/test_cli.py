@@ -324,6 +324,21 @@ class RepoReviewCliTests(CliCase):
         self.assertEqual((code, sent), (2, 0), err)
         self.assertIn("end-marker-in-text", err)
 
+    def refused_before_the_go(self, code_name):
+        code, _, err, sent = self.review_repo()
+        self.assertEqual((code, sent), (2, 0), err)
+        self.assertIn(code_name, err)
+        self.assertNotIn("Type go", err)
+
+    def test_a_held_back_file_in_the_change_is_refused_before_the_go(self):
+        commit(self.repo, "example-needs-review/draft.md", "made-up line\n")
+        self.refused_before_the_go("held-back-name")
+
+    def test_a_repo_in_an_excluded_folder_under_the_root_is_refused_before_the_go(self):
+        self.repo = made_up_repo(self.tree.root / "example-notes" / "archive" / "example-app")
+        self.listing({str(self.repo): "public"})
+        self.refused_before_the_go("excluded-folder")
+
     def test_no_go_typed_means_nothing_is_sent(self):
         code, _, err, sent = self.review_repo(typed="no\n")
         self.assertEqual((code, sent), (2, 0))

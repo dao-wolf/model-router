@@ -17,14 +17,14 @@ from model_router.domain.zones import (
     ZonedText,
     ZoneMap,
     fold,
-    front_matter_zone,
+    with_front_matter,
 )
 
 DEFAULT_MAX_BYTES = 2_000_000
 _REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 
 
-def _relative_parts(path: str, root: str) -> tuple[str, ...] | None:
+def parts_below(path: str, root: str) -> tuple[str, ...] | None:
     """The parts of `path` below `root`, compared case-folded, or None if it is not below."""
     path_parts = Path(path).parts
     root_parts = Path(root).parts
@@ -44,6 +44,11 @@ class FileZoneSource:
         self._max_bytes = max_bytes
 
     @property
+    def root(self) -> str:
+        """The folder the zone map's folders and excluded folders sit under."""
+        return self._root
+
+    @property
     def zone_map(self) -> ZoneMap:
         """The zone map this source applies, for the other sources that read under the same configuration."""
         return self._zone_map
@@ -56,18 +61,13 @@ class FileZoneSource:
         lexical = os.path.abspath(path)  # collapses `..` without following links
         resolved = os.path.realpath(path)  # follows every link
         # A path must lie inside the root both as written and as resolved.
-        lexical_parts = _relative_parts(lexical, self._root) or _relative_parts(lexical, root_real)
-        resolved_parts = _relative_parts(resolved, root_real)
+        lexical_parts = parts_below(lexical, self._root) or parts_below(lexical, root_real)
+        resolved_parts = parts_below(resolved, root_real)
         if lexical_parts is None or resolved_parts is None:
             raise Refusal(RefusalCode.OUTSIDE_ROOT, "the path is not inside the configured root")
         zone = Zone.strictest(self._zone_map.zone_for(lexical_parts), self._zone_map.zone_for(resolved_parts))
         text = self._read_text(resolved)
-        from_front_matter = front_matter_zone(text)
-        if from_front_matter is Zone.RESTRICTED:
-            raise Refusal(RefusalCode.FRONT_MATTER_RESTRICTED, "the front matter asks for restricted, or is doubtful")
-        if from_front_matter is not None:
-            zone = Zone.strictest(zone, from_front_matter)
-        return ZonedText(zone=zone, text=text)
+        return ZonedText(zone=with_front_matter(zone, text), text=text)
 
     def _read_text(self, resolved: str) -> str:
         try:

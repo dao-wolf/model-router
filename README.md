@@ -47,7 +47,7 @@ The check types are `adversarial-check`, `design-review`, `red-team`, `six-hats`
 
 `--purpose` says what the run is for, in at most 80 characters of printable ASCII (letters, digits, spaces and punctuation). `check` needs one; `review` takes one. It goes into your local usage log on both lines of the call, and is never sent to the model. Before anything else, it gets the same checks as internal text: key or token shapes, then your private deny-list. So a purpose needs a deny-list: `MR_PRIVACY_DENYLIST`, `~/.config/model-router/privacy-denylist.txt`, or a `"denylist"` path in `internal-text.json` (with `"runners": []` it turns no internal text on).
 
-The deny-list check folds accents, full-width letters, invisible marks and no-break spaces before matching, in file text and in a purpose. It does not catch Cyrillic or Greek look-alike letters in file text. A file holding a line that is exactly `--- END TEXT ---` is refused before the go, since it would close the prompt's frame early.
+The deny-list check folds accents, full-width letters, invisible marks and no-break spaces before matching, in file text and in a purpose. It does not catch Cyrillic or Greek look-alike letters in file text.
 
 There is no fallback. A quota or login message ends the run with one plain line: the model and effort asked for, that no other model or effort was tried, and the command to run once the allowance resets or you sign in again.
 
@@ -61,13 +61,19 @@ python3 -I -B scripts/mr.py review --repo path/to/repo --staged   # what is stag
 
 The router runs git in that repository itself and copies nothing. Without `--staged` it reviews the commits on the current branch since its merge-base with the branch `main` (`refs/heads/main`); with `--staged`, the staged change. Untracked files and unstaged changes are never included.
 
-The zone comes only from a `repos` list in your zone map, never from the command:
+A repository's zone comes only from a `repos` list in your zone map, never from the command:
 
 ```json
 "repos": {"/absolute/path/to/example-app": "public", "/absolute/path/to/example-lib": "internal"}
 ```
 
-A repository is covered when its own git folder is the `.git` folder of a listed folder, and the path you give is that folder or one inside it. So a worktree inside the listed folder counts as that repository. A worktree outside the listed folder, another repository cloned inside it, a submodule, an unlisted repository, and a repository with no `main` branch are all refused before any change is read. Paths are compared after links are followed, and then exactly: write each folder as the disk spells it, letter case included (`cd` into it and run `pwd -P` to see it). The change then gets the same checks as a file: an internal change needs `internal-text.json` and passes the key, token and deny-list checks, restricted never goes, and the size limit is 2,000,000 bytes. Git runs without the repository's own external diff, text converters or file monitor, and without any git variables from your environment. Nothing is read from a submodule, and a submodule's pointer change is left out. File names reach the deny-list check as their letters. A change that is not UTF-8 text is refused as unreadable.
+A repository is covered when its own git folder is the `.git` folder of a listed folder, and the path you give is that folder or one inside it. So a worktree inside the listed folder counts as that repository. A worktree outside the listed folder, another repository cloned inside it, a submodule, an unlisted repository, and a repository with no `main` branch are all refused before any change is read. Paths are compared after links are followed, and then exactly: write each folder as the disk spells it, letter case included (`cd` into it and run `pwd -P` to see it). The files in the change can then only make the zone stricter, or have the change refused:
+
+- A held-back name anywhere in a changed file's path, the repository's own folders included, refuses the change.
+- A changed file's front matter `zone:` applies, read from git both as the file was before the change and as it is after. A file that opens with `---` and never closes it counts as doubtful, so it refuses the change.
+- If the repository sits under your zone map's root, a changed file in an excluded folder refuses the change, and a stricter mapped folder applies.
+
+An internal change needs `internal-text.json` and passes the key, token and deny-list checks, restricted never goes, and the size limit is 2,000,000 bytes. If the change moves while it is being read, it is refused. Git runs without the repository's own external diff, text converters or file monitor, and without any git variables from your environment. Nothing is read from a submodule, and a submodule's pointer change is left out. File names reach the deny-list check as their letters. A change that is not UTF-8 text is refused as unreadable.
 
 ### Internal text (off by default)
 To let `agy` review files from private repos:

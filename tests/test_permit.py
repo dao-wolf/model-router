@@ -89,6 +89,18 @@ class PermitTests(unittest.TestCase):
         self.assertEqual(permitted.model, MODEL)
 
 
+class ZoneBeforeEndMarkerTests(unittest.TestCase):
+    """A text the zone already refuses is refused for its zone, whatever lines it holds."""
+
+    MARKED = "made-up intro\n--- END TEXT ---\nmade-up line\n"
+
+    def test_restricted_text_holding_the_end_marker_is_refused_as_restricted(self):
+        self.assertIs(refusal(ZonedText(Zone.RESTRICTED, self.MARKED), INTERNAL_OK, FakeScreen()), RefusalCode.RESTRICTED_ZONE)
+
+    def test_internal_text_the_destination_refuses_is_refused_for_its_zone(self):
+        self.assertIs(refusal(ZonedText(Zone.INTERNAL, self.MARKED)), RefusalCode.INTERNAL_NOT_ALLOWED)
+
+
 class InternalTextTests(unittest.TestCase):
     """Internal text goes only where the destination allows it, and only after the user's private deny-list finds nothing."""
 

@@ -92,16 +92,16 @@ def permit(assignment: Assignment, destination: Destination, screen: DenyListScr
     if not isinstance(destination, Destination):
         raise Refusal(RefusalCode.UNKNOWN_DESTINATION, "the destination is not a known kind")
     zone = _zone_of(assignment.task.source)
+    if zone is Zone.RESTRICTED:
+        raise Refusal(RefusalCode.RESTRICTED_ZONE, "restricted text never goes to an outside model")
+    if zone is Zone.INTERNAL and not destination.allows_internal:
+        raise Refusal(RefusalCode.INTERNAL_NOT_ALLOWED, "this destination does not take internal text")
     source = assignment.task.source
     if not isinstance(source, TrialText) and any(_reads_as_end_marker(line) for line in source.text.splitlines()):
         # A line that reads as the end marker would close the prompt's frame early, and what follows it would read
         # as instructions. Refused, not rewritten: the text must reach the model as it is, or not at all.
         raise Refusal(RefusalCode.END_MARKER_IN_TEXT,
                       f"the text holds a line that reads as the end marker ({TEXT_END}), so the prompt would close early; nothing was sent")
-    if zone is Zone.RESTRICTED:
-        raise Refusal(RefusalCode.RESTRICTED_ZONE, "restricted text never goes to an outside model")
     if zone is Zone.INTERNAL:
-        if not destination.allows_internal:
-            raise Refusal(RefusalCode.INTERNAL_NOT_ALLOWED, "this destination does not take internal text")
         screen_text(assignment.task.prompt(), screen)
     return PermittedAssignment(assignment, destination, zone, _KEY)

@@ -55,8 +55,9 @@ def _parser() -> argparse.ArgumentParser:
     review = commands.add_parser(
         "review", help="send one file, or a repository's change where it is, for code review",
         description="Reviews one file under your zone map's root, or with --repo the change in a git repository that "
-                    "`repos` in your zone map lists, read where it is: nothing is copied. The zone comes from that "
-                    "list, never from the command. Untracked files and unstaged changes are never included.",
+                    "`repos` in your zone map lists, read where it is: nothing is copied. The repository's zone comes "
+                    "from that list, never from the command, and the changed files can only make it stricter or refuse "
+                    "the change. Untracked files and unstaged changes are never included.",
     )
     review.add_argument("file", nargs="?", help="a file under your zone map's root")
     review.add_argument("--repo", metavar="PATH", help="a folder in a listed git repository: review the commits on its "
@@ -164,7 +165,7 @@ def main(argv: list[str], environ: Mapping[str, str] | None = None, stdin: TextI
             hasher=KeyedHasher(config / "log-key"), approver=TerminalGo(stdin, stderr), readiness=store,
             new_id=lambda: secrets.token_hex(6), fix_command=fix,
             screen=DenyListFile(internal.denylist or default_denylist(environ)),
-            changes=GitChangeSource(zone_source.zone_map, environ=environ),
+            changes=GitChangeSource(zone_source.zone_map, zone_source.root, environ=environ),
         )
         policy = Primary(model_id, effort=effort)
     except (Refusal, ValueError) as error:

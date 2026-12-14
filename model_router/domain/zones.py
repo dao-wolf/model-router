@@ -182,19 +182,42 @@ class ZoneMap:
             raise Refusal(RefusalCode.UNMAPPED_FOLDER, "no path")
         if any(part in ("", ".", "..") for part in parts):
             raise Refusal(RefusalCode.OUTSIDE_ROOT, "the path has a . or .. part")
-        folded = tuple(fold(part) for part in parts)
-        if any(name in part for part in folded for name in self.held_back):
+        self._refuse_held_back(parts)
+        self._refuse_excluded(parts)
+        zone = self._folder_zone(parts)
+        if zone is None:
+            raise Refusal(RefusalCode.UNMAPPED_FOLDER, "the folder is not in the zone map")
+        return zone
+
+    def zone_for_changed_file(self, path: Sequence[str], below_root: Sequence[str] | None, repo_zone: Zone) -> Zone:
+        """The zone of one file in a repository's change, or a Refusal. `path` is the file's whole path, the
+        repository's own folders included, so a held-back name anywhere in it refuses. `below_root` is its parts below
+        the root, or None when it is not under the root: under the root, excluded folders refuse it and a mapped folder
+        stricter than the repository makes it stricter, as for the same file read on its own."""
+        self._refuse_held_back(path)
+        if below_root is None:
+            return repo_zone
+        self._refuse_excluded(below_root)
+        folder_zone = self._folder_zone(below_root)
+        return repo_zone if folder_zone is None else Zone.strictest(repo_zone, folder_zone)
+
+    def _refuse_held_back(self, parts: Sequence[str]) -> None:
+        if any(name in fold(part) for part in parts for name in self.held_back):
             raise Refusal(RefusalCode.HELD_BACK_NAME, "a held-back name is in the path")
+
+    def _refuse_excluded(self, parts: Sequence[str]) -> None:
+        folded = tuple(fold(part) for part in parts)
         if any(folded[: len(folder)] == folder for folder in self.excluded):
             raise Refusal(RefusalCode.EXCLUDED_FOLDER, "the path is in an excluded folder")
-        directories = folded[:-1]
+
+    def _folder_zone(self, parts: Sequence[str]) -> Zone | None:
+        """The zone of the closest mapped folder above the path, or None when no mapped folder holds it."""
+        directories = tuple(fold(part) for part in parts)[:-1]
         best: tuple[str, ...] | None = None
         for folder in self.folders:
             if directories[: len(folder)] == folder and (best is None or len(folder) > len(best)):
                 best = folder
-        if best is None:
-            raise Refusal(RefusalCode.UNMAPPED_FOLDER, "the folder is not in the zone map")
-        return self.folders[best]
+        return None if best is None else self.folders[best]
 
     def zone_for_repo(self, top_level: Sequence[str], git_dir: Sequence[str]) -> Zone:
         """The zone of a repository's change, from its top folder and its shared git folder, both resolved and given
@@ -241,6 +264,17 @@ def front_matter_zone(text: str) -> Zone | None:
         return Zone(value.strip().casefold())
     except ValueError:
         return Zone.RESTRICTED
+
+
+def with_front_matter(zone: Zone, text: str) -> Zone:
+    """The zone of a file's text: the stricter of `zone` and what its front matter asks for. Restricted front matter,
+    or any doubt about it, is a Refusal."""
+    asked = front_matter_zone(text)
+    if asked is None:
+        return zone
+    if asked is Zone.RESTRICTED:
+        raise Refusal(RefusalCode.FRONT_MATTER_RESTRICTED, "the front matter asks for restricted, or is doubtful")
+    return Zone.strictest(zone, asked)
 
 
 @dataclass(frozen=True)
@@ -290,7 +324,8 @@ class DenyListScreen(Protocol):
 
 
 class ChangeSource(Protocol):
-    """Port: read a repository's change where it is, with the zone the zone map's `repos` gives that repository."""
+    """Port: read a repository's change where it is, with the zone the zone map's `repos` gives that repository, made
+    stricter or refused by the files the change holds."""
 
     def read_change(self, repo: str, staged: bool) -> ZonedText:
         """The committed change on the branch since it left main, or with `staged` the staged change. Untracked files

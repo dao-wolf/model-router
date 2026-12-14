@@ -22,14 +22,17 @@ class RepoCase(unittest.TestCase):
         self.base = pathlib.Path(os.path.realpath(self._tmp.name))
         self.repo = made_up_repo(self.base / "example-app")
 
-    def source(self, repos=None, max_bytes=None, environ=None, git_program=None):
+    def source(self, repos=None, max_bytes=None, environ=None, git_program=None, root=None, timeout_seconds=None):
         data = fixture_zone_map_dict()
         data["repos"] = {str(self.repo): "internal"} if repos is None else repos
         zone_map = ZoneMap.from_dict(data, resolve=os.path.realpath)
         kwargs = {} if max_bytes is None else {"max_bytes": max_bytes}
         if git_program is not None:
             kwargs["git"] = git_program
-        return GitChangeSource(zone_map, environ=GIT_ENV if environ is None else environ, **kwargs)
+        if timeout_seconds is not None:
+            kwargs["timeout_seconds"] = timeout_seconds
+        root = self.base / "root" if root is None else root
+        return GitChangeSource(zone_map, str(root), environ=GIT_ENV if environ is None else environ, **kwargs)
 
     def refused(self, path, staged=False, **kwargs):
         with self.assertRaises(Refusal) as caught:
@@ -180,6 +183,7 @@ class WhichRepoTests(RepoCase):
             f"#!{sys.executable}\nimport sys\nargs = sys.argv[1:]\n"
             f"if 'rev-parse' in args: print({str(link)!r}); print({str(link / '.git')!r})\n"
             "elif 'merge-base' in args: print('0' * 40)\n"
+            "elif '--raw' in args: pass\n"
             "else: print('diff --git a/x b/x made-up REPORTED-CANARY')\n"))
         fake.chmod(0o755)
         change = self.source(git_program=str(fake)).read_change(str(self.repo), staged=False)
@@ -276,6 +280,175 @@ class RepoConfigRunsNoProgramTests(RepoCase):
         self.assertFalse(marker.exists(), "a program named in the repository's settings was run")
         git(self.repo, "diff", "HEAD~1", "HEAD")  # control: a plain git diff does run them
         self.assertTrue(marker.exists(), "the control did not run the program, so the test proves nothing")
+
+
+HELD_BACK = "example-needs-review"  # the fixture zone map's held-back name
+EXCLUDED = "example-notes/archive"  # the fixture zone map's excluded folder, below the root
+RESTRICTED_NOTE = "---\nzone: restricted\n---\nRESTRICTED-CANARY\n"
+INTERNAL_NOTE = "---\nzone: internal\n---\nINTERNAL-CANARY\n"
+
+
+class ChangedFileCase(RepoCase):
+    def public(self, **kwargs):
+        return self.source(repos={str(self.repo): "public"}, **kwargs)
+
+    def public_refusal(self, staged=False, **kwargs):
+        with self.assertRaises(Refusal) as caught:
+            self.public(**kwargs).read_change(str(self.repo), staged)
+        return caught.exception.code
+
+    def public_zone(self, staged=False, **kwargs):
+        return self.public(**kwargs).read_change(str(self.repo), staged).zone
+
+    def on_main(self, path, text):
+        """Put a file on main, under the feature branch, so the branch can change or remove it."""
+        git(self.repo, "switch", "-q", "main")
+        commit(self.repo, path, text)
+        git(self.repo, "switch", "-q", "feature")
+        git(self.repo, "rebase", "-q", "main")
+
+
+class HeldBackInAChangeTests(ChangedFileCase):
+    def test_a_held_back_name_in_a_changed_path_refuses_a_listed_public_repo(self):
+        commit(self.repo, f"{HELD_BACK}/draft.md", "held back body\n")
+        self.assertIs(self.public_refusal(), RefusalCode.HELD_BACK_NAME)
+
+    def test_a_held_back_name_in_a_staged_path_is_refused_whatever_its_letter_case(self):
+        write(self.repo / "src" / f"notes-{HELD_BACK.upper()}.txt", "held back body\n")
+        git(self.repo, "add", "-A")
+        self.assertIs(self.public_refusal(staged=True), RefusalCode.HELD_BACK_NAME)
+
+    def test_removing_or_renaming_away_a_held_back_file_is_refused(self):
+        self.on_main(f"{HELD_BACK}.md", "held back body\n" * 5)
+        git(self.repo, "mv", f"{HELD_BACK}.md", "plain.md")
+        self.assertIs(self.public_refusal(staged=True), RefusalCode.HELD_BACK_NAME)
+        git(self.repo, "commit", "-q", "-m", "made-up rename")
+        self.assertIs(self.public_refusal(), RefusalCode.HELD_BACK_NAME)
+
+    def test_a_held_back_name_in_the_repositorys_own_folders_is_refused(self):
+        worktree = self.repo / ".claude" / HELD_BACK
+        git(self.repo, "worktree", "add", "-q", "-b", "example-wt", str(worktree), "feature")
+        with self.assertRaises(Refusal) as caught:
+            self.public().read_change(str(worktree), staged=False)
+        self.assertIs(caught.exception.code, RefusalCode.HELD_BACK_NAME)
+
+
+class FrontMatterInAChangeTests(ChangedFileCase):
+    def test_a_changed_file_whose_front_matter_asks_for_restricted_is_refused(self):
+        commit(self.repo, "notes.md", RESTRICTED_NOTE)
+        self.assertIs(self.public_refusal(), RefusalCode.FRONT_MATTER_RESTRICTED)
+
+    def test_the_change_takes_the_strictest_zone_a_changed_file_asks_for(self):
+        commit(self.repo, "notes.md", INTERNAL_NOTE)
+        commit(self.repo, "plain.md", "---\nzone: public\n---\nmade-up text\n")
+        self.assertIs(self.public_zone(), Zone.INTERNAL)
+
+    def test_removing_restricted_front_matter_or_the_file_is_still_refused(self):
+        self.on_main("notes.md", RESTRICTED_NOTE)
+        commit(self.repo, "notes.md", "RESTRICTED-CANARY\n")
+        self.assertIs(self.public_refusal(), RefusalCode.FRONT_MATTER_RESTRICTED)
+        git(self.repo, "rm", "-q", "notes.md")
+        git(self.repo, "commit", "-q", "-m", "made-up removal")
+        self.assertIs(self.public_refusal(), RefusalCode.FRONT_MATTER_RESTRICTED)
+
+    def test_front_matter_is_read_from_git_and_not_from_the_working_folder(self):
+        write(self.repo / "notes.md", RESTRICTED_NOTE)
+        git(self.repo, "add", "notes.md")
+        write(self.repo / "notes.md", "tidied in the working folder\n")
+        self.assertIs(self.public_refusal(staged=True), RefusalCode.FRONT_MATTER_RESTRICTED)
+        write(self.repo / "notes.md", "made-up staged text\n")
+        git(self.repo, "add", "notes.md")
+        write(self.repo / "notes.md", RESTRICTED_NOTE)
+        self.assertIs(self.public_zone(staged=True), Zone.PUBLIC)
+
+    def test_a_file_over_the_size_limit_still_has_its_front_matter_read(self):
+        filler = "made-up line\n" * 300
+        self.on_main("big.md", RESTRICTED_NOTE + filler)
+        commit(self.repo, "big.md", RESTRICTED_NOTE + filler + "one more\n")
+        self.assertIs(self.public_refusal(max_bytes=2000), RefusalCode.FRONT_MATTER_RESTRICTED)
+
+    def test_a_file_over_the_size_limit_with_no_front_matter_does_not_stop_the_change(self):
+        filler = "made-up line\n" * 300
+        self.on_main("big.md", filler)
+        commit(self.repo, "big.md", filler + "one more\n")
+        self.assertIs(self.public_zone(max_bytes=2000), Zone.PUBLIC)
+
+    def test_a_file_over_the_size_limit_on_one_line_does_not_stop_the_change(self):
+        self.on_main("flat.json", "{" + "made-up words " * 300 + "}")
+        git(self.repo, "mv", "flat.json", "moved.json")  # a rename, so the change stays small while the file does not
+        git(self.repo, "commit", "-q", "-m", "made-up rename")
+        self.assertIs(self.public_zone(max_bytes=2000), Zone.PUBLIC)
+
+    def test_a_fence_cut_by_the_size_limit_is_doubtful_so_it_is_refused(self):
+        start = "\n" * 1998 + "---\nzone: restricted\n---\n"  # the limit falls after the second dash
+        self.on_main("cut.md", start)
+        commit(self.repo, "cut.md", start + "one more\n")
+        self.assertIs(self.public_refusal(max_bytes=1999), RefusalCode.FRONT_MATTER_RESTRICTED)
+
+    def test_a_file_blank_up_to_the_size_limit_is_doubtful_so_it_is_refused(self):
+        blank = "\n" * 3000
+        self.on_main("big.md", blank + RESTRICTED_NOTE)
+        commit(self.repo, "big.md", blank + RESTRICTED_NOTE + "one more\n")
+        self.assertIs(self.public_refusal(max_bytes=2000), RefusalCode.FRONT_MATTER_RESTRICTED)
+
+
+class UnderTheRootTests(ChangedFileCase):
+    """A repository under the zone map's root: a changed file there is no freer than the same file read on its own."""
+
+    def test_a_changed_file_in_an_excluded_folder_is_refused(self):
+        commit(self.repo, f"{EXCLUDED}/old.md", "made-up line\n")
+        self.assertIs(self.public_refusal(root=self.repo), RefusalCode.EXCLUDED_FOLDER)
+
+    def test_excluded_folders_name_nothing_outside_the_root(self):
+        commit(self.repo, f"{EXCLUDED}/old.md", "made-up line\n")
+        self.assertIs(self.public_zone(root=self.base / "root"), Zone.PUBLIC)
+
+    def test_a_changed_file_in_a_stricter_mapped_folder_makes_the_change_stricter(self):
+        commit(self.repo, "example-notes/team/a.md", "made-up line\n")
+        self.assertIs(self.public_zone(root=self.repo), Zone.INTERNAL)
+        commit(self.repo, "example-notes/private/b.md", "made-up line\n")
+        self.assertIs(self.public_zone(root=self.repo), Zone.RESTRICTED)
+
+    def test_a_looser_mapped_folder_never_loosens_the_repos_zone(self):
+        commit(self.repo, "example-notes/shared/a.md", "made-up line\n")
+        change = self.source(root=self.repo).read_change(str(self.repo), staged=False)
+        self.assertIs(change.zone, Zone.INTERNAL)
+
+
+class ReadingFailureTests(ChangedFileCase):
+    def fake_git(self, body):
+        fake = write(self.base / "fake-git.py", (
+            f"#!{sys.executable}\nimport os, sys, time\nargs = sys.argv[1:]\n"
+            f"if 'rev-parse' in args: print({str(self.repo)!r}); print({str(self.repo / '.git')!r})\n"
+            "elif 'merge-base' in args: print('0' * 40)\n") + body)
+        fake.chmod(0o755)
+        return str(fake)
+
+    def test_a_change_that_moves_while_it_is_read_is_refused(self):
+        seen = str(self.base / "seen")
+        fake = self.fake_git(
+            "elif '--raw' in args:\n"
+            f"    later = os.path.exists({seen!r})\n"
+            f"    open({seen!r}, 'w').close()\n"
+            "    sys.stdout.write(':000000 100644 ' + '0' * 40 + ' ' + '0' * 40 + ' A\\0' + ('two' if later else 'one') + '\\0')\n"
+            "elif 'cat-file' in args: pass\n"
+            "else: print('diff --git a/one b/one made-up')\n")
+        error = self.refused(self.repo, git_program=fake)
+        self.assertIs(error.code, RefusalCode.UNREADABLE)
+        self.assertIn("changed while it was read", str(error))
+
+    def test_a_git_query_that_times_out_says_so(self):
+        fake = write(self.base / "slow-git.py", f"#!{sys.executable}\nimport time\ntime.sleep(30)\n")
+        fake.chmod(0o755)
+        error = self.refused(self.repo, git_program=str(fake), timeout_seconds=1)
+        self.assertIs(error.code, RefusalCode.UNREADABLE)
+        self.assertIn("took longer than 1 seconds", str(error))
+
+    def test_a_git_read_that_times_out_says_so(self):
+        fake = self.fake_git("elif '--raw' in args: pass\nelse: time.sleep(30)\n")
+        error = self.refused(self.repo, git_program=fake, timeout_seconds=2)
+        self.assertIs(error.code, RefusalCode.UNREADABLE)
+        self.assertIn("took longer than 2 seconds", str(error))
 
 
 class ZoneConfigFileTests(unittest.TestCase):
