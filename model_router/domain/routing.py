@@ -25,8 +25,12 @@ CODE_REVIEW = UseCase(
     ),
 )
 
-_BEGIN = "--- BEGIN TEXT ---"
-_END = "--- END TEXT ---"
+# The check types (ADR revision 11): use cases whose instructions are kept as files, so a second model can be given the same words.
+CHECK_TYPES = ("adversarial-check", "design-review", "red-team", "six-hats", "threat-model")
+
+# The lines that frame the text in every prompt, after the instruction and a blank line.
+TEXT_BEGIN = "--- BEGIN TEXT ---"
+TEXT_END = "--- END TEXT ---"
 
 
 @dataclass(frozen=True)
@@ -40,7 +44,7 @@ class Task:
         text = self.source.text
         if isinstance(self.source, TrialText):
             return text
-        return f"{self.use_case.instruction}\n\n{_BEGIN}\n{text}\n{_END}"
+        return f"{self.use_case.instruction}\n\n{TEXT_BEGIN}\n{text}\n{TEXT_END}"
 
 
 @dataclass(frozen=True)
@@ -84,6 +88,7 @@ class Run:
     task: Task | None
     outcome: Outcome | None = None
     reason_code: str = ""
+    purpose: str = ""  # the user's label for the run, set only once it has passed the screens
 
     def end(self, outcome: Outcome, reason_code: str = "") -> None:
         if not isinstance(outcome, Outcome):

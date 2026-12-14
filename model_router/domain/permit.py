@@ -53,19 +53,28 @@ def _count(answer: object, check: str) -> int:
     return answer
 
 
-def _screen(prompt: str, screen: DenyListScreen | None) -> None:
-    """Internal text goes only when what would be sent holds no key or token shape and none of the user's private
-    deny-list terms. The secret check comes first: it needs no list."""
+# What is screened: how to name it when nothing can screen it, how to name it in a refusal, and what did not happen.
+_SCREENED = {
+    "text": ("internal text", "the text", "it was not sent"),
+    "purpose": ("a purpose", "the purpose", "nothing was sent"),
+}
+
+
+def screen_text(text: str, screen: DenyListScreen | None, what: str = "text") -> None:
+    """Refuse unless `text` holds no key or token shape and none of the user's private deny-list terms. The secret
+    check comes first: it needs no list. Used for internal text before it goes, and for a run's purpose before it is
+    logged. A refusal gives a count, never what matched."""
+    unscreened, subject, effect = _SCREENED[what]
     if screen is None:
-        raise Refusal(RefusalCode.NO_DENY_LIST, "internal text is checked against your private deny-list first, and none is set up")
-    shapes = _count(screen.secrets(prompt), "secret")
+        raise Refusal(RefusalCode.NO_DENY_LIST, f"{unscreened} is checked against your private deny-list first, and none is set up")
+    shapes = _count(screen.secrets(text), "secret")
     if shapes:
         kind = "shape" if shapes == 1 else "shapes"
-        raise Refusal(RefusalCode.SECRET_FOUND, f"the text holds {shapes} key or token {kind}, so it was not sent")
-    found = _count(screen.hits(prompt), "deny-list")
+        raise Refusal(RefusalCode.SECRET_FOUND, f"{subject} holds {shapes} key or token {kind}, so {effect}")
+    found = _count(screen.hits(text), "deny-list")
     if found:
         terms = "term" if found == 1 else "terms"
-        raise Refusal(RefusalCode.DENY_LIST_HIT, f"the text holds {found} {terms} from your private deny-list, so it was not sent")
+        raise Refusal(RefusalCode.DENY_LIST_HIT, f"{subject} holds {found} {terms} from your private deny-list, so {effect}")
 
 
 def permit(assignment: Assignment, destination: Destination, screen: DenyListScreen | None = None) -> PermittedAssignment:
@@ -79,5 +88,5 @@ def permit(assignment: Assignment, destination: Destination, screen: DenyListScr
     if zone is Zone.INTERNAL:
         if not destination.allows_internal:
             raise Refusal(RefusalCode.INTERNAL_NOT_ALLOWED, "this destination does not take internal text")
-        _screen(assignment.task.prompt(), screen)
+        screen_text(assignment.task.prompt(), screen)
     return PermittedAssignment(assignment, destination, zone, _KEY)

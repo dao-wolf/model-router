@@ -2,7 +2,7 @@
 
 A small router that is meant to send one task to one or more AI models (for example Claude, Gemini, ChatGPT's Codex or a local model) by a routing policy: `Primary` with a fallback list, `EqualSplit` across plans, or `FanOut` to every listed model. Its purpose: more capability, spreading load and cost, and more capacity across models. Which models can be reached depends on each vendor's terms: see [`docs/terms-note.md`](docs/terms-note.md). The design record lists the planned adapters; one is built so far (Gemini, through Google's Antigravity CLI, `agy`). Claude would go through its own CLI and ChatGPT through the Codex CLI; neither is built, and each waits on its vendor's terms.
 
-Status: slice 3. One command sends one text file (public, or internal where you allow it) to one outside model (Gemini, through its official command-line tool, at the model and effort level you choose) for code review, refuses anything else before any call, asks for your typed go, and logs the call without its text. `Primary` routing only, with no fallback: a failure stops and reports. Google's pages permit running the unmodified CLI in headless mode, through its supported interfaces; whether this router's use of it is within Google's terms is unresolved (see the terms note). More adapters (a local model, ChatGPT's Codex) and the other policies come in later slices.
+Status: slice 3, with five check types. One command sends one text file (public, or internal where you allow it) to one outside model (Gemini, through its official command-line tool, at the model and effort level you choose) for code review or one of five checks (adversarial check, design review, red team, six thinking hats, risk and threat model), refuses anything else before any call, asks for your typed go, and logs the call without its text. `Primary` routing only, with no fallback: a failure stops and reports. Google's pages permit running the unmodified CLI in headless mode, through its supported interfaces; whether this router's use of it is within Google's terms is unresolved (see the terms note). More adapters (a local model, ChatGPT's Codex) and the other policies come in later slices.
 
 ## Rules
 - Built for one person's own use. Each CLI adapter runs the vendor's official, unmodified command-line tool on the user's own login (a local-model or gateway adapter, when built, follows its own rules). The code is licensed under Apache-2.0 (see [LICENSE](LICENSE)); the licence covers this code only, not the vendors' tools or terms, so read [`docs/terms-note.md`](docs/terms-note.md). The router never reads, stores or passes on a login token, no credential variable enters a tool's environment, and no keys go in this repo.
@@ -26,7 +26,7 @@ python3 -I -B scripts/mr.py --model gemini-4-neon --effort high doctor
 python3 -I -B scripts/mr.py --model gemini-4-neon --effort high review path/to/change.diff
 ```
 
-Choose a model with `--model` and how hard it thinks with `--effort`, both before the command. The defaults are `gemini-4-hydrogen` at `medium`.
+Choose a model with `--model` and how hard it thinks with `--effort`, both before the command. The defaults are `gemini-4-hydrogen` at `medium`, and `gemini-4-neon` at `xhigh` for `check`.
 
 | `--model` | `--effort` |
 |---|---|
@@ -35,6 +35,19 @@ Choose a model with `--model` and how hard it thinks with `--effort`, both befor
 | `gemini-4-carbon` | low, medium, high |
 
 Each model is refused at each effort level until it has passed its own `doctor` check at that level. `doctor` with a list of `<model>-<effort>` names checks several at once: it shows every call first (two per name, only the router's own made-up texts, never a file), asks for one typed go, sends each call at most once, stops at the first quota or login message, and ends with one line per name. The second call, the switch test, invites the model to use tools; it passes only if a tool was tried and denied, so a model that just declines is not admitted. An `allowed-models.json` file (`{"version": 1, "models": [...]}`) narrows the list. The router tells `agy` not to update itself during its calls, so a new version arrives only when you update the tool.
+
+### Check types
+```bash
+python3 -I -B scripts/mr.py doctor gemini-4-neon-xhigh       # once, before the first check, and again after the tool updates
+python3 -I -B scripts/mr.py check red-team path/to/plan.md --purpose "made-up label for this run"
+python3 -I -B scripts/mr.py instruction red-team              # the instruction, exactly as it is sent
+```
+
+The check types are `adversarial-check`, `design-review`, `red-team`, `six-hats` and `threat-model`. Each instruction is a text file in [`model_router/instructions/`](model_router/instructions/). `instruction <type>` prints it, so you can give another model (Claude, say) the very same words beside the router's run: the router sends the instruction, a blank line, then the text between a line `--- BEGIN TEXT ---` and a line `--- END TEXT ---`.
+
+`--purpose` says what the run is for, in one line of at most 80 characters. `check` needs one; `review` takes one. It goes into your local usage log on both lines of the call, and is never sent to the model. Before anything else, it gets the same checks as internal text: key or token shapes, then your private deny-list. So a purpose needs a deny-list: `MR_PRIVACY_DENYLIST`, `~/.config/model-router/privacy-denylist.txt`, or a `"denylist"` path in `internal-text.json` (with `"runners": []` it turns no internal text on).
+
+There is no fallback. A quota or login message ends the run with one plain line: the model and effort asked for, that no other model or effort was tried, and the command to run once the allowance resets or you sign in again.
 
 A diff to review must be saved as a file inside a folder your zone map lists as public (or internal, once you allow it: see below). Anything else is refused before any call: restricted text, internal text you have not allowed, unmapped or excluded folders, held-back names, paths outside the root, links that lead out, pasted text, a missing or unknown zone map.
 
@@ -49,6 +62,8 @@ Before an internal file is sent, the router runs two of the privacy gate's own c
 ```bash
 python3 -I -B -m unittest discover -s tests -t .
 ```
+
+The tests make no live call. They move `HOME` to a temporary folder before any test runs, and a canary fails the run if your real usage log or readiness record (under `~/.local/state/model-router/`) changed size meanwhile.
 
 ## Privacy gate
 `scripts/privacy_gate.py` helps catch personal data before it reaches this public repo. It checks for email addresses, home paths and three secret shapes only (AWS access key ids, GitHub tokens and private-key headers; other vendors' keys are not recognised), plus an optional personal deny-list that lives outside the repo (`MR_PRIVACY_DENYLIST`, default `~/.config/model-router/privacy-denylist.txt`, one term per line). Run it with `python3 scripts/privacy_gate.py`, or `--generic-only` without a deny-list. `sh scripts/install-hooks.sh` installs a pre-commit and a commit-message hook that run it, and needs a deny-list; without one, use `sh scripts/install-hooks.sh --generic-only`. Client-side hooks can be skipped (`--no-verify`, merges and cherry-picks) and a fresh clone has none, so the gate is a safety net, not a guarantee.

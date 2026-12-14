@@ -1,4 +1,6 @@
 """The command line end to end: real adapters for files, log, hash and go, around a fake `agy` program."""
+import contextlib
+import io
 import json
 import os
 import pathlib
@@ -6,7 +8,9 @@ import tempfile
 import unittest
 
 from model_router.adapters.agy_cli import HYDROGEN
+from model_router.adapters.instruction_files import load_check_type
 from model_router.cli import FIX_COMMAND, main
+from model_router.domain.routing import CHECK_TYPES, TEXT_BEGIN
 from tests import agy_fixtures as fx
 from tests.fake_agy import FAKE_AGY
 from tests.support import FakeTty, NotesTree, write
@@ -312,6 +316,15 @@ class BatchDoctorCliTests(CliCase):
         self.assertEqual(code, 0, err)
         self.assertIn("a defect", out)
 
+    def test_a_quota_message_in_a_batch_names_the_batch_as_the_fix(self):
+        neon = self.IDS[0]
+        self.sequence([fx.good_stream("ready\n", model=neon), QUOTA])
+        code, _, err = self.run_main("doctor", *self.IDS)
+        self.assertEqual(code, 2)
+        self.assertIn("No other model or effort was tried", err)
+        self.assertIn(f"run: {FIX_COMMAND} {' '.join(self.IDS)}", err)
+        self.assertEqual(self.calls_made(), 2)
+
     def test_an_id_the_adapter_does_not_offer_is_refused_before_anything_is_asked(self):
         code, _, err = self.run_main("doctor", "gemini-4-carbon-xhigh")
         self.assertEqual(code, 2)
@@ -333,6 +346,155 @@ class BatchDoctorCliTests(CliCase):
         self.assertIn("tried no tool", err)
         code, _, err = self.run_main("--model", "gemini-4-neon", "--effort", "xhigh", "review", str(self.public))
         self.assertIn("the last readiness check failed (no-tool-tried)", err)
+
+
+NEON_XHIGH = "gemini-4-neon-xhigh"
+LABEL = "made-up label 42"
+
+
+class CheckCommandTests(CliCase):
+    """The five check types (ADR revision 11): gemini-4-neon at xhigh by default, each call logged with its check type and purpose."""
+
+    def setUp(self):
+        super().setUp()
+        self.denylist = self.tree.base / "denylist.txt"
+        self.denylist.write_text("# made up\nMADE-UP-HELD-7\n")
+        self.environ["MR_PRIVACY_DENYLIST"] = str(self.denylist)
+
+    def neon_ready(self, *later):
+        self.sequence([fx.good_stream("ready\n", model=NEON_XHIGH), switch(NEON_XHIGH), *later])
+        code, _, err = self.run_main("doctor", NEON_XHIGH)
+        self.assertEqual(code, 0, err)
+
+    def check(self, *argv, purpose=LABEL, **kwargs):
+        extra = () if purpose is None else ("--purpose", purpose)
+        return self.run_main("check", *argv, *extra, **kwargs)
+
+    def last_argv(self):
+        return json.loads((self.bin / "last-call.json").read_text())["argv"]
+
+    def log_lines(self):
+        return [json.loads(line) for line in self.log_text().splitlines()]
+
+    def test_instruction_prints_the_check_types_file_exactly_and_needs_no_set_up(self):
+        environ = {**self.environ, "MR_ZONE_MAP": str(self.tree.base / "missing.json")}
+        for name in CHECK_TYPES:
+            code, out, err = self.run_main("instruction", name, environ=environ)
+            self.assertEqual(code, 0, err)
+            self.assertEqual(out, load_check_type(name).instruction + "\n")
+            self.assertIn(TEXT_BEGIN, err)
+        self.assertEqual(self.calls_made(), 0)
+        self.assertFalse(self.state.exists(), "printing an instruction writes nothing")
+
+    def test_check_runs_on_neon_at_xhigh_by_default_with_the_check_types_instruction(self):
+        self.neon_ready(fx.good_stream("1. a made-up finding\n", model=NEON_XHIGH))
+        code, out, err = self.check("red-team", str(self.public))
+        self.assertEqual(code, 0, err)
+        self.assertIn("a made-up finding", out)
+        argv = self.last_argv()
+        self.assertEqual((argv[argv.index("--model") + 1], argv[argv.index("--effort") + 1]), (NEON_XHIGH, "xhigh"))
+        prompt = argv[argv.index("-p") + 1]
+        self.assertTrue(prompt.startswith(load_check_type("red-team").instruction + "\n\n" + TEXT_BEGIN + "\n"))
+        for fragment in ("use case    : red-team", f"purpose     : {LABEL}", "effort      : xhigh"):
+            self.assertIn(fragment, err)
+
+    def test_every_call_is_logged_with_model_effort_check_type_and_purpose_but_no_text(self):
+        self.neon_ready(fx.good_stream("1. a made-up finding\n", model=NEON_XHIGH))
+        self.check("threat-model", str(self.public))
+        lines = self.log_lines()[-2:]
+        self.assertEqual([(line["phase"], line["use_case"], line["model"], line["effort"], line["purpose"]) for line in lines],
+                         [("intent", "threat-model", "gemini-4-neon", "xhigh", LABEL), ("outcome", "threat-model", "gemini-4-neon", "xhigh", LABEL)])
+        self.assertNotIn("TEXT-CANARY-5520", self.log_text())
+
+    def test_model_and_effort_still_override_the_default(self):
+        self.doctor()  # the default model at medium
+        self.sequence([fx.good_stream("1. a made-up finding\n", model=VARIANT)])
+        code, _, err = self.run_main("--model", MODEL, "--effort", "medium", "check", "design-review", str(self.public), "--purpose", LABEL)
+        self.assertEqual(code, 0, err)
+        argv = self.last_argv()
+        self.assertEqual(argv[argv.index("--model") + 1], VARIANT)
+
+    def test_a_check_type_not_yet_checked_at_xhigh_is_refused_and_the_fix_names_it(self):
+        code, _, err = self.check("six-hats", str(self.public))
+        self.assertEqual(code, 2)
+        self.assertIn(f"scripts/mr.py doctor {NEON_XHIGH}", err)
+        self.assertEqual(self.calls_made(), 0)
+
+    def test_a_check_needs_a_purpose(self):
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            self.check("red-team", str(self.public), purpose=None)
+        code, _, err = self.check("red-team", str(self.public), purpose="   ")
+        self.assertEqual(code, 2)
+        self.assertIn("refused before any call", err)
+        self.assertIn("--purpose", err)
+        self.assertEqual(self.calls_made(), 0)
+
+    def test_an_unknown_check_type_is_refused_by_the_parser(self):
+        for argv in (("check", "code-review", str(self.public), "--purpose", LABEL), ("instruction", "../red-team")):
+            with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                self.run_main(*argv)
+        self.assertEqual(self.calls_made(), 0)
+
+    def test_a_purpose_over_80_characters_is_refused_before_any_call_and_not_repeated(self):
+        self.neon_ready()
+        before = self.calls_made()
+        code, _, err = self.check("red-team", str(self.public), purpose="PURPOSE-CANARY " + "x" * 70)
+        self.assertEqual(code, 2)
+        self.assertIn("at most 80 characters", err)
+        self.assertNotIn("PURPOSE-CANARY", err)
+        self.assertEqual(self.calls_made(), before)
+
+    def test_a_key_or_token_shape_in_the_purpose_is_refused_before_the_go_and_never_written(self):
+        self.neon_ready()
+        before = self.calls_made()
+        token = "ghp_" + "c" * 36  # built at run time, so this file holds no secret shape
+        code, out, err = self.check("red-team", str(self.public), purpose=f"see {token}")
+        self.assertEqual((code, out), (2, ""))
+        self.assertIn("secret-found", err)
+        self.assertNotIn("Type go", err)
+        self.assertNotIn(token, err)
+        self.assertNotIn(token, self.log_text())
+        self.assertEqual(self.calls_made(), before)
+
+    def test_a_deny_list_term_in_the_purpose_is_refused_and_never_written(self):
+        self.neon_ready()
+        before = self.calls_made()
+        code, _, err = self.check("adversarial-check", str(self.public), purpose="about made-up-held-7")
+        self.assertEqual(code, 2)
+        self.assertIn("deny-list-hit", err)
+        self.assertNotIn("held-7", err.lower())
+        self.assertNotIn("held-7", self.log_text().lower())
+        self.assertEqual(self.calls_made(), before)
+
+    def test_without_a_deny_list_a_purpose_is_refused(self):
+        del self.environ["MR_PRIVACY_DENYLIST"]
+        self.neon_ready()
+        before = self.calls_made()
+        code, _, err = self.check("red-team", str(self.public))
+        self.assertEqual(code, 2)
+        self.assertIn("no-deny-list", err)
+        self.assertEqual(self.calls_made(), before)
+
+    def test_review_takes_a_purpose_too(self):
+        self.doctor()
+        code, _, err = self.run_main("review", str(self.public), "--purpose", LABEL)
+        self.assertEqual(code, 0, err)
+        self.assertEqual([line["purpose"] for line in self.log_lines()[-2:]], [LABEL, LABEL])
+        self.assertEqual(self.log_lines()[-1]["use_case"], "code-review")
+
+    def test_a_quota_message_stops_the_check_in_one_plain_line_and_nothing_else_is_tried(self):
+        self.neon_ready(QUOTA, fx.good_stream("1. should never be sent\n", model=NEON_XHIGH), READY_STREAM, SWITCH_STREAM)
+        code, out, err = self.check("red-team", str(self.public))
+        self.assertEqual((code, out), (3, ""))
+        last = err.strip().splitlines()[-1]
+        for fragment in ("quota", "gemini-4-neon at xhigh", "No other model or effort was tried", f"doctor {NEON_XHIGH}"):
+            self.assertIn(fragment, last)
+        self.assertEqual(self.calls_made(), 3, "the two readiness calls and the one check: no second try")
+        for argv in (("check", "red-team"), ("--effort", "high", "check", "red-team"), ("--model", MODEL, "--effort", "medium", "check", "red-team")):
+            code, _, err = self.run_main(*argv, str(self.public), "--purpose", LABEL)
+            self.assertEqual(code, 2)
+            self.assertIn("stopped", err)
+        self.assertEqual(self.calls_made(), 3)
 
 
 class RefusalBeforeSetupTests(CliCase):

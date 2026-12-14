@@ -1,7 +1,9 @@
 """Use case: send one task to one model, refusing before any call and logging each call.
 
-Order: read and zone-check (internal text also against the deny-list) -> allowed models and capabilities -> readiness -> the user's go ->
-intent line -> the call -> outcome line. Nothing here names a vendor, harness or model.
+Order: screen the purpose, if one was given -> read and zone-check (internal text also against the deny-list) -> allowed models
+and capabilities -> readiness -> the user's go -> intent line -> the call -> outcome line. The call is made once, with the
+model and effort of the policy given: a failure ends the run, and nothing here picks another model or effort. Nothing
+here names a vendor, harness or model.
 """
 from __future__ import annotations
 
@@ -11,10 +13,10 @@ from dataclasses import dataclass
 from model_router.app.ports import Approver, GoRequest, IdSource
 from model_router.domain.models import AllowedModels, ModelFailure, ModelPort, ModelReply, Usage, check_dispatch
 from model_router.domain.outcome import Outcome
-from model_router.domain.permit import PermittedAssignment, permit
+from model_router.domain.permit import PermittedAssignment, permit, screen_text
 from model_router.domain.readiness import ReadinessRecord, ReadinessStore, ReadinessWriteError, readiness_problem, version_problem
 from model_router.domain.routing import Primary, Run, Task, UseCase
-from model_router.domain.usage import CallRecord, Clock, Hasher, LogWriteError, UsageLog
+from model_router.domain.usage import CallRecord, Clock, Hasher, LogWriteError, Purpose, UsageLog
 from model_router.domain.zones import DenyListScreen, PastedText, Refusal, RefusalCode, TrialText, ZonedText, ZoneSource
 
 _STOPS_LATER_RUNS = {Outcome.RATE_LIMITED: "rate-limited", Outcome.LOGIN_EXPIRED: "login-expired"}
@@ -90,6 +92,7 @@ class RunTask:
         policy: Primary,
         *,
         require_ready: bool = True,
+        purpose: Purpose = Purpose(),
     ) -> RunResult:
         if not require_ready and not isinstance(source, TrialText):
             raise ValueError("the readiness gate may be skipped only for the router's own trial texts")
@@ -98,6 +101,9 @@ class RunTask:
         caps = self._model.capabilities
         permitted: PermittedAssignment | None = None
         try:
+            if purpose.text:
+                screen_text(purpose.text, self._screen, "purpose")  # before anything is read, asked or logged
+            run.purpose = purpose.text
             if isinstance(source, FileRef):
                 source = self._zones.read_zoned(source.path)
             run.task = Task(use_case=use_case, source=source)
@@ -115,7 +121,7 @@ class RunTask:
             if problem is not None:
                 return self._finish(run, permitted, policy, Outcome.NOT_READY, problem.reason_code, f"{problem.reason}. Fix: {problem.fix}")
         try:
-            go = self._approver.ask(self._go_request(permitted, policy))
+            go = self._approver.ask(self._go_request(permitted, policy, run.purpose))
         except Refusal as refusal:
             return self._finish(run, permitted, policy, Outcome.REFUSED, refusal.code.value, f"refused: {refusal}")
         if not go:
@@ -138,13 +144,24 @@ class RunTask:
                 return self._finish(run, permitted, policy, Outcome.VOID, "reply-invalid", "void: the reply did not carry its task's zone")
         except ModelFailure as failure:
             warning = self._stop_if_needed(failure.outcome, caps.runner_id)
-            message = f"{failure.outcome.value}: {failure.reason_code or 'no reason given'}{warning}"
+            message = f"{self._failure_message(failure, permitted)}{warning}"
             return self._finish(run, permitted, policy, failure.outcome, failure.reason_code, message)
         except Exception as error:  # an adapter bug is a void run, and its message (which could hold text) is dropped
             return self._finish(run, permitted, policy, Outcome.VOID, "adapter-error", f"void: the adapter failed ({type(error).__name__})")
         return self._finish(run, permitted, policy, Outcome.DONE, "", "done", reply=reply)
 
-    def _go_request(self, permitted: PermittedAssignment, policy: Primary) -> GoRequest:
+    def _failure_message(self, failure: ModelFailure, permitted: PermittedAssignment) -> str:
+        """One plain line. A quota or login message says that nothing else was tried, and what to do."""
+        asked = f"{permitted.model.value} at {permitted.effort.value} effort"
+        if failure.outcome is Outcome.RATE_LIMITED:
+            return (f"rate-limited: the plan's quota or rate limit stopped {asked}. No other model or effort was tried. "
+                    f"When the allowance resets, run: {self._fix}")
+        if failure.outcome is Outcome.LOGIN_EXPIRED:
+            return (f"login-expired: the runner's sign-in was refused or has expired, for {asked}. No other model or effort "
+                    f"was tried. Sign in again, then run: {self._fix}")
+        return f"{failure.outcome.value}: {failure.reason_code or 'no reason given'}"
+
+    def _go_request(self, permitted: PermittedAssignment, policy: Primary, purpose: str = "") -> GoRequest:
         destination = permitted.destination
         task = permitted.assignment.task
         return GoRequest(
@@ -153,6 +170,7 @@ class RunTask:
             zone=permitted.zone.value,
             text_chars=len(task.source.text), policy=policy.name, use_case=task.use_case.name,
             source=f"trial text {task.source.name}" if isinstance(task.source, TrialText) else "file",
+            purpose=purpose,
         )
 
     def _stop_if_needed(self, outcome: Outcome, runner_id: str) -> str:
@@ -194,6 +212,7 @@ class RunTask:
             outcome=run.outcome.value if run.outcome else "",
             reason_code=run.reason_code,
             denied_tool_attempts=reply.denied_tool_attempts if reply else 0,
+            purpose=run.purpose,
         )
 
     def _finish(

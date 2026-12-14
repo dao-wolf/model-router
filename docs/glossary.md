@@ -5,7 +5,9 @@ The model router's domain language. Code, tests and docs use these words. Keep t
 | Term | Meaning |
 |---|---|
 | Task | A text plus a use case, to be sent to one or more models |
-| Use case | A named kind of work (red-team review, six-hats review, synthetic-user check, code review) with a default policy |
+| Use case | A named kind of work (code review, a check type, later a synthetic-user check) with a default policy |
+| Check type | One of five use cases whose instruction is kept as a text file, so another model can be given the same words: adversarial check, design review, red team, six thinking hats, and risk and threat model |
+| Purpose | The user's short label for a run: one line of at most 80 characters, screened like internal text, kept only in the local usage log and never sent to a model |
 | Routing policy | The rule that turns a task into assignments: `Primary`, `EqualSplit` or `FanOut` |
 | Assignment | One task given to one model |
 | Zone | public, internal or restricted, from the zone map |

@@ -62,6 +62,7 @@ class TerminalGo:
             f"  policy      : {request.policy}",
             f"  use case    : {request.use_case}",
             f"  text        : {request.source}",
+            *([f"  purpose     : {request.purpose}"] if request.purpose else []),
             "Type go and press Return to send it. Anything else cancels.",
             "> ",
         ]

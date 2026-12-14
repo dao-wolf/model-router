@@ -28,6 +28,7 @@ class GoRequest:
     policy: str
     use_case: str
     source: str = ""  # "file", or "trial text <name>" for the router's own made-up texts
+    purpose: str = ""  # the user's label for the run, if any; shown, never sent
 
 
 class Approver(Protocol):

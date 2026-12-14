@@ -54,7 +54,7 @@ class DenyListFile:
         try:
             terms = gate.load_denylist(self._path)
         except FileNotFoundError:
-            raise Refusal(RefusalCode.NO_DENY_LIST, "internal text is checked against your private deny-list, and there is no deny-list at the path set") from None
+            raise Refusal(RefusalCode.NO_DENY_LIST, "internal text and a purpose are checked against your private deny-list, and there is no deny-list at the path set") from None
         except (OSError, UnicodeError):
             raise Refusal(RefusalCode.NO_DENY_LIST, "your private deny-list cannot be read") from None
         if not terms:

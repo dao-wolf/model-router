@@ -1,0 +1,54 @@
+"""The test canary: the tests run with HOME in a temporary folder, and the run fails if the router's real usage log or
+readiness record changed size while the tests ran."""
+import os
+import pathlib
+import pwd
+import tempfile
+import unittest
+
+from tests import canary
+
+REAL_HOME = pathlib.Path(pwd.getpwuid(os.getuid()).pw_dir)
+
+
+class CanaryTests(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.base = pathlib.Path(self._tmp.name)
+
+    def test_it_watches_the_real_usage_log_and_readiness_record_under_the_real_home(self):
+        watched = [path.relative_to(REAL_HOME).as_posix() for path in canary.REAL_STATE_FILES]
+        self.assertEqual(watched, [".local/state/model-router/usage.jsonl", ".local/state/model-router/readiness.json"])
+
+    def test_a_file_that_grows_is_reported(self):
+        path = self.base / "usage.jsonl"
+        path.write_text("one line\n")
+        before = canary.sizes([path])
+        with open(path, "a") as handle:
+            handle.write("another line\n")
+        self.assertEqual(canary.changed(before, canary.sizes([path])), [str(path)])
+
+    def test_a_file_that_appears_or_goes_away_is_reported(self):
+        path = self.base / "readiness.json"
+        before = canary.sizes([path])
+        path.write_text("{}")
+        self.assertEqual(canary.changed(before, canary.sizes([path])), [str(path)])
+        after = canary.sizes([path])
+        path.unlink()
+        self.assertEqual(canary.changed(after, canary.sizes([path])), [str(path)])
+
+    def test_files_that_did_not_change_are_not_reported(self):
+        path = self.base / "usage.jsonl"
+        path.write_text("same\n")
+        missing = self.base / "never-there.json"
+        self.assertEqual(canary.changed(canary.sizes([path, missing]), canary.sizes([path, missing])), [])
+
+    def test_home_is_a_temporary_folder_while_the_tests_run(self):
+        self.assertNotEqual(pathlib.Path(os.environ["HOME"]).resolve(), REAL_HOME.resolve())
+        self.assertNotEqual(pathlib.Path.home().resolve(), REAL_HOME.resolve())
+        self.assertTrue(pathlib.Path(os.environ["HOME"]).is_dir())
+
+
+if __name__ == "__main__":
+    unittest.main()

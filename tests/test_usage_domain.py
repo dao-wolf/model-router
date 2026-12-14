@@ -11,7 +11,7 @@ def record(**changes):
         phase="intent", run_id="r1", at="2026-12-10T20:00:00Z", use_case="code-review", policy="primary",
         runner="example-runner", model="example-model-medium", effort="medium", zone="public",
         tools_off_proof="example-proof", usage=Usage.unknown(), text_chars=12, text_hash="ab12", outcome="",
-        reason_code="", denied_tool_attempts=0,
+        reason_code="", denied_tool_attempts=0, purpose="",
     )
     values.update(changes)
     return CallRecord(**values)
@@ -24,8 +24,14 @@ class CallRecordTests(unittest.TestCase):
         self.assertEqual(
             set(json.loads(line)),
             {"phase", "run_id", "at", "use_case", "policy", "runner", "model", "effort", "zone", "tools_off_proof", "usage",
-             "text_chars", "text_hash", "outcome", "reason_code", "denied_tool_attempts"},
+             "text_chars", "text_hash", "outcome", "reason_code", "denied_tool_attempts", "purpose"},
         )
+
+    def test_the_purpose_is_the_one_field_that_takes_a_short_line_of_words(self):
+        self.assertEqual(json.loads(record(purpose="a made-up label, 2 of 3").to_json_line())["purpose"], "a made-up label, 2 of 3")
+        for bad in ("x" * 81, "two\nlines", "an \x1b escape"):
+            with self.assertRaises(ValueError):
+                record(purpose=bad)
 
     def test_it_always_has_a_model_and_token_counts_or_unknown(self):
         data = json.loads(record().to_json_line())
