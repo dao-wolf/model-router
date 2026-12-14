@@ -8,6 +8,7 @@ from model_router.domain.permit import PermittedAssignment, permit
 from model_router.domain.routing import CODE_REVIEW, Assignment, Task
 from model_router.domain.trial_texts import TRIAL_TEXTS
 from model_router.domain.zones import PastedText, Refusal, RefusalCode, TrialText, Zone, ZonedText
+from tests.fakes import FakeScreen
 
 MODEL = ModelId("example-model-medium")
 DESTINATION = Destination(vendor="example-vendor", plan="example-plan", data_use=DataUse.UNKNOWN)
@@ -18,10 +19,10 @@ def assignment(source):
     return Assignment(task=Task(use_case=CODE_REVIEW, source=source), model=MODEL)
 
 
-def refusal(source, destination=DESTINATION):
+def refusal(source, destination=DESTINATION, screen=None):
     with_error = None
     try:
-        permit(assignment(source), destination)
+        permit(assignment(source), destination, screen)
     except Refusal as error:
         with_error = error
     assert with_error is not None, "expected a refusal"
@@ -41,7 +42,7 @@ class PermitTests(unittest.TestCase):
 
     def test_internal_text_is_refused_unless_the_destination_allows_it(self):
         self.assertIs(refusal(ZonedText(Zone.INTERNAL, "x")), RefusalCode.INTERNAL_NOT_ALLOWED)
-        self.assertIs(permit(assignment(ZonedText(Zone.INTERNAL, "x")), INTERNAL_OK).zone, Zone.INTERNAL)
+        self.assertIs(permit(assignment(ZonedText(Zone.INTERNAL, "x")), INTERNAL_OK, FakeScreen()).zone, Zone.INTERNAL)
 
     def test_a_destination_allows_no_internal_text_by_default(self):
         self.assertFalse(Destination(vendor="v", plan="p", data_use=DataUse.UNKNOWN).allows_internal)
@@ -86,6 +87,40 @@ class PermitTests(unittest.TestCase):
         permitted = permit(assignment(ZonedText(Zone.PUBLIC, "THE-TEXT")), DESTINATION)
         self.assertIn("THE-TEXT", permitted.prompt)
         self.assertEqual(permitted.model, MODEL)
+
+
+class InternalTextTests(unittest.TestCase):
+    """Internal text goes only where the destination allows it, and only after the user's private deny-list finds nothing."""
+
+    def test_internal_text_goes_only_after_the_deny_list_finds_nothing_in_what_would_be_sent(self):
+        screen = FakeScreen()
+        permitted = permit(assignment(ZonedText(Zone.INTERNAL, "THE-TEXT")), INTERNAL_OK, screen)
+        self.assertIs(permitted.zone, Zone.INTERNAL)
+        self.assertEqual(screen.seen, [permitted.prompt], "the whole prompt is screened, as it would be sent")
+
+    def test_a_deny_list_hit_refuses_without_naming_the_term(self):
+        with self.assertRaises(Refusal) as caught:
+            permit(assignment(ZonedText(Zone.INTERNAL, "words HELD-BACK-TERM words")), INTERNAL_OK, FakeScreen(hits=2))
+        self.assertIs(caught.exception.code, RefusalCode.DENY_LIST_HIT)
+        self.assertIn("2 terms", str(caught.exception))
+        self.assertNotIn("HELD-BACK-TERM", str(caught.exception))
+        self.assertIs(refusal(ZonedText(Zone.INTERNAL, "x"), INTERNAL_OK, FakeScreen(hits=1)), RefusalCode.DENY_LIST_HIT)
+
+    def test_internal_text_with_no_deny_list_is_refused(self):
+        self.assertIs(refusal(ZonedText(Zone.INTERNAL, "x"), INTERNAL_OK), RefusalCode.NO_DENY_LIST)
+
+    def test_a_screen_that_cannot_answer_refuses(self):
+        for answer in (None, -1, "0", 0.0, True, False):
+            self.assertIs(refusal(ZonedText(Zone.INTERNAL, "x"), INTERNAL_OK, FakeScreen(hits=answer)), RefusalCode.NO_DENY_LIST, answer)
+        unreadable = FakeScreen(raises=Refusal(RefusalCode.NO_DENY_LIST, "made-up: no list"))
+        self.assertIs(refusal(ZonedText(Zone.INTERNAL, "x"), INTERNAL_OK, unreadable), RefusalCode.NO_DENY_LIST)
+
+    def test_the_screen_sees_no_public_or_restricted_text_and_no_internal_text_the_destination_refuses(self):
+        screen = FakeScreen(hits=5)
+        self.assertIs(permit(assignment(ZonedText(Zone.PUBLIC, "x")), INTERNAL_OK, screen).zone, Zone.PUBLIC)
+        self.assertIs(refusal(ZonedText(Zone.RESTRICTED, "x"), INTERNAL_OK, screen), RefusalCode.RESTRICTED_ZONE)
+        self.assertIs(refusal(ZonedText(Zone.INTERNAL, "x"), DESTINATION, screen), RefusalCode.INTERNAL_NOT_ALLOWED)
+        self.assertEqual(screen.seen, [])
 
 
 if __name__ == "__main__":

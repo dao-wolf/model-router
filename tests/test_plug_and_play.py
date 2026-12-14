@@ -15,7 +15,8 @@ from model_router.domain.outcome import Outcome
 from model_router.domain.routing import CODE_REVIEW, Primary
 from model_router.domain.zones import Zone
 from tests.fakes import (
-    FAKE_MODEL, FakeApprover, FakeClock, FakeHasher, FakeModel, MemoryLog, MemoryReadiness, StaticZoneSource, ready_record,
+    FAKE_MODEL, FakeApprover, FakeClock, FakeHasher, FakeModel, FakeScreen, MemoryLog, MemoryReadiness, StaticZoneSource,
+    ready_record,
 )
 
 PACKAGE = pathlib.Path(__file__).resolve().parent.parent / "model_router"
@@ -89,12 +90,13 @@ class LoopbackStyleModel:
                           tools_off_proof="no-tools-offered")
 
 
-def build_for(model, zone, allowed, text="a made-up text"):
+def build_for(model, zone, allowed, text="a made-up text", screen="clean"):
     store = MemoryReadiness(None)
     task = RunTask(
         zone_source=StaticZoneSource(zone=zone, text=text), model=model, allowed=AllowedModels(frozenset({allowed})), log=MemoryLog(),
         clock=FakeClock(), hasher=FakeHasher(), approver=FakeApprover(),
         readiness=store, new_id=iter(f"r{i}" for i in range(1, 30)).__next__, fix_command="doctor",
+        screen=FakeScreen() if screen == "clean" else screen,
     )
     return task, store
 
@@ -124,6 +126,11 @@ class SecondAdapterTests(unittest.TestCase):
         task, store = build_for(self.local, Zone.INTERNAL, self.name)
         store.save(local_ready_record())
         self.assertIs(task.execute(FileRef("x.md"), CODE_REVIEW, Primary(self.name)).outcome, Outcome.DONE)
+
+    def test_internal_text_needs_the_deny_list_whatever_the_destination(self):
+        task, store = build_for(self.local, Zone.INTERNAL, self.name, screen=None)
+        store.save(local_ready_record())
+        self.assertEqual(task.execute(FileRef("x.md"), CODE_REVIEW, Primary(self.name)).reason_code, "no-deny-list")
 
     def test_internal_text_is_refused_by_a_destination_that_does_not_allow_it(self):
         cloud = FakeModel()

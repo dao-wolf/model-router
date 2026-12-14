@@ -157,6 +157,86 @@ class DoctorAndReviewTests(CliCase):
         self.assertEqual(self.calls_made(), 3, "no second call after a quota message")
 
 
+class InternalTextCliTests(CliCase):
+    TERM = "HELD-TERM-4242"
+
+    def setUp(self):
+        super().setUp()
+        self.internal = write(self.tree.root / "example-notes/team/change.diff", f"internal change INTERNAL-CANARY-3141 {self.TERM}\n")
+        self.denylist = self.tree.base / "denylist.txt"
+
+    def allow(self, terms="unrelated-term\n", runners=("agy",), with_path=True):
+        if terms is not None:
+            self.denylist.write_text(terms)
+        self.config.mkdir(parents=True, exist_ok=True)
+        setting = {"version": 1, "runners": list(runners)}
+        if with_path:
+            setting["denylist"] = str(self.denylist)
+        (self.config / "internal-text.json").write_text(json.dumps(setting))
+
+    def review_internal(self, environ=None):
+        self.doctor()
+        before = self.calls_made()
+        code, out, err = self.run_main("review", str(self.internal), environ=environ)
+        return code, out, err, self.calls_made() - before
+
+    def test_internal_text_is_refused_by_default(self):
+        code, _, err, sent = self.review_internal()
+        self.assertEqual((code, sent), (2, 0))
+        self.assertIn("internal-not-allowed", err)
+        self.assertNotIn("Type go", err)
+
+    def test_with_the_setting_on_and_a_clean_deny_list_it_goes_on_a_go(self):
+        self.allow()
+        code, out, err, sent = self.review_internal()
+        self.assertEqual((code, sent), (0, 1), err)
+        self.assertIn("ANSWER-CANARY-7781", out)
+        self.assertIn("internal", err.split("Type go")[0])
+        last = json.loads(self.log_text().splitlines()[-1])
+        self.assertEqual((last["outcome"], last["zone"]), ("done", "internal"))
+        self.assertNotIn("INTERNAL-CANARY-3141", self.log_text())
+
+    def test_a_deny_list_hit_refuses_before_the_go_and_names_no_term(self):
+        self.allow(terms=f"# made up\n{self.TERM}\n")
+        code, out, err, sent = self.review_internal()
+        self.assertEqual((code, out, sent), (2, "", 0))
+        self.assertIn("deny-list-hit", err)
+        self.assertNotIn("Type go", err)
+        self.assertNotIn(self.TERM, err)
+        self.assertNotIn(self.TERM, self.log_text())
+        self.assertEqual(json.loads(self.log_text().splitlines()[-1])["zone"], "internal")
+
+    def test_with_the_setting_on_but_no_deny_list_it_is_refused(self):
+        self.allow(terms=None)
+        code, _, err, sent = self.review_internal()
+        self.assertEqual((code, sent), (2, 0))
+        self.assertIn("no-deny-list", err)
+
+    def test_without_a_path_in_the_setting_the_privacy_gates_variable_is_used(self):
+        self.allow(with_path=False)
+        code, _, err, sent = self.review_internal(environ={**self.environ, "MR_PRIVACY_DENYLIST": str(self.denylist)})
+        self.assertEqual((code, sent), (0, 1), err)
+
+    def test_restricted_text_stays_refused_with_the_setting_on(self):
+        self.allow()
+        self.doctor()
+        code, _, err = self.run_main("review", str(self.private))
+        self.assertEqual(code, 2)
+        self.assertIn("restricted-zone", err)
+
+    def test_a_setting_that_names_another_runner_or_is_not_understood_refuses_before_any_call(self):
+        for runners in (("google",), ("agy", "example-runner")):
+            self.allow(runners=runners)
+            code, _, err = self.run_main("review", str(self.public))
+            self.assertEqual(code, 2)
+            self.assertIn("refused before any call", err)
+            self.assertIn("config-invalid", err)
+        (self.config / "internal-text.json").write_text(json.dumps({"version": 2}))
+        code, _, err = self.run_main("review", str(self.public))
+        self.assertIn("config-invalid", err)
+        self.assertEqual(self.calls_made(), 0)
+
+
 class ModelAndEffortTests(CliCase):
     def neon(self, *argv, typed="go\n"):
         return self.run_main("--model", "gemini-4-neon", "--effort", "xhigh", *argv, typed=typed)

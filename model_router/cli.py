@@ -9,8 +9,9 @@ import unicodedata
 from pathlib import Path
 from typing import Mapping, TextIO
 
-from model_router.adapters.agy_cli import HYDROGEN, AgyCli, parse_variant, variant_name
-from model_router.adapters.settings import config_dir, load_allowed_models, state_dir
+from model_router.adapters.agy_cli import HYDROGEN, RUNNER_ID, AgyCli, parse_variant, variant_name
+from model_router.adapters.deny_list import DenyListFile, default_denylist
+from model_router.adapters.settings import config_dir, load_allowed_models, load_internal_text, state_dir
 from model_router.adapters.state_files import JsonReadinessStore, KeyedHasher, SystemClock
 from model_router.adapters.terminal_go import TerminalGo
 from model_router.adapters.usage_jsonl import JsonlUsageLog
@@ -20,7 +21,7 @@ from model_router.app.run_task import FileRef, RunResult, RunTask
 from model_router.domain.models import AllowedModels, Effort, ModelId
 from model_router.domain.outcome import Outcome
 from model_router.domain.routing import CODE_REVIEW, Primary
-from model_router.domain.zones import Refusal
+from model_router.domain.zones import Refusal, RefusalCode
 
 _MR = "python3 -I -B scripts/mr.py"
 FIX_COMMAND = f"{_MR} doctor"
@@ -34,7 +35,9 @@ def _printable(text: str) -> str:
 
 
 def _parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(prog="mr", description="Send one public text to an outside model, with the zone check and a typed go.")
+    parser = argparse.ArgumentParser(
+        prog="mr", description="Send one text to an outside model, with the zone check and a typed go. Public text may go; "
+                               "internal text only where your internal-text.json allows it and your deny-list finds nothing.")
     offered = ", ".join(sorted(model.value for model in AgyCli.capabilities.models))
     parser.add_argument("--model", default=DEFAULT_MODEL.value, help=f"the model to use: {offered} (default: %(default)s)")
     parser.add_argument("--effort", default=Effort.MEDIUM.value, choices=[level.value for level in Effort],
@@ -94,14 +97,19 @@ def main(argv: list[str], environ: Mapping[str, str] | None = None, stdin: TextI
         config, state = config_dir(environ), state_dir(environ)
         allowed = load_allowed_models(config / "allowed-models.json", AllowedModels(frozenset(AgyCli.capabilities.models)))
         zone_source = load_zone_config(Path(environ.get("MR_ZONE_MAP") or config / "zone-map.json"))
+        internal = load_internal_text(config / "internal-text.json")
+        if internal.runners - {RUNNER_ID}:
+            raise Refusal(RefusalCode.CONFIG_INVALID, f"internal-text.json names a runner the router does not have; it has {RUNNER_ID}")
         scratch = Path(environ.get("MR_AGY_SCRATCH") or state / "agy-scratch")
-        model = AgyCli(binary=environ.get("MR_AGY") or None, scratch=scratch, environ=environ)
+        model = AgyCli(binary=environ.get("MR_AGY") or None, scratch=scratch, environ=environ,
+                       allows_internal=RUNNER_ID in internal.runners)
         store = JsonReadinessStore(state / "readiness.json")
         clock = SystemClock()
         run_task = RunTask(
             zone_source=zone_source, model=model, allowed=allowed, log=JsonlUsageLog(state / "usage.jsonl"), clock=clock,
             hasher=KeyedHasher(config / "log-key"), approver=TerminalGo(stdin, stderr), readiness=store,
             new_id=lambda: secrets.token_hex(6), fix_command=_fix_command(model_id, effort),
+            screen=DenyListFile(internal.denylist or default_denylist(environ)),
         )
         policy = Primary(model_id, effort=effort)
     except (Refusal, ValueError) as error:

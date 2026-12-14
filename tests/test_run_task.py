@@ -22,6 +22,7 @@ from tests.fakes import (
     FakeHasher,
     FakeModel,
     MemoryLog,
+    FakeScreen,
     MemoryReadiness,
     StaticZoneSource,
     UnwritableReadiness,
@@ -32,7 +33,7 @@ from tests.support import NotesTree, fixture_zone_map_dict, write
 FIX = "model-router doctor"
 
 
-def build(model=None, zone_source=None, approver=None, log=None, readiness=None, allowed=None, canary_text="a made-up diff"):
+def build(model=None, zone_source=None, approver=None, log=None, readiness=None, allowed=None, canary_text="a made-up diff", screen=None):
     model = model or FakeModel()
     parts = dict(
         zone_source=zone_source or StaticZoneSource(text=canary_text),
@@ -45,12 +46,53 @@ def build(model=None, zone_source=None, approver=None, log=None, readiness=None,
         readiness=readiness if readiness is not None else MemoryReadiness(ready_record()),
         new_id=iter(f"run{i}" for i in range(1, 50)).__next__,
         fix_command=FIX,
+        screen=screen,
     )
     return RunTask(**parts), parts
 
 
 def review(task, path="notes/a.md"):
     return task.execute(FileRef(path), CODE_REVIEW, Primary(FAKE_MODEL))
+
+
+class InternalTextTests(unittest.TestCase):
+    TEXT = "internal words HELD-BACK-TERM"
+
+    def internal(self, hits=0, allows=True, screen="clean"):
+        model = FakeModel()
+        model.destination = replace(FakeModel.destination, allows_internal=allows)
+        screen = FakeScreen(hits=hits) if screen == "clean" else screen
+        task, parts = build(model=model, zone_source=StaticZoneSource(zone=Zone.INTERNAL, text=self.TEXT), screen=screen)
+        return review(task), parts, screen
+
+    def test_internal_text_goes_on_a_go_where_allowed_once_the_deny_list_finds_nothing(self):
+        result, parts, screen = self.internal()
+        self.assertIs(result.outcome, Outcome.DONE)
+        self.assertEqual(len(screen.seen), 1)
+        self.assertIn(self.TEXT, screen.seen[0])
+        (request,) = parts["approver"].requests
+        self.assertEqual(request.zone, "internal")
+        self.assertEqual(len(parts["model"].calls), 1)
+        self.assertEqual([r.zone for r in parts["log"].records], ["internal", "internal"])
+
+    def test_a_deny_list_hit_refuses_before_the_go_and_nothing_names_the_term(self):
+        result, parts, _ = self.internal(hits=1)
+        self.assertEqual((result.outcome, result.reason_code), (Outcome.REFUSED, "deny-list-hit"))
+        self.assertEqual((parts["approver"].requests, parts["model"].calls), ([], []))
+        (outcome,) = parts["log"].records
+        self.assertEqual((outcome.zone, outcome.reason_code), ("internal", "deny-list-hit"))
+        self.assertNotIn("HELD-BACK-TERM", result.message)
+        self.assertNotIn("HELD-BACK-TERM", repr(parts["log"].records))
+
+    def test_internal_text_with_no_deny_list_is_refused_before_the_go(self):
+        result, parts, _ = self.internal(screen=None)
+        self.assertEqual((result.outcome, result.reason_code), (Outcome.REFUSED, "no-deny-list"))
+        self.assertEqual((parts["approver"].requests, parts["model"].calls), ([], []))
+
+    def test_where_internal_text_is_not_allowed_the_deny_list_is_not_even_read(self):
+        result, parts, screen = self.internal(allows=False)
+        self.assertEqual(result.reason_code, "internal-not-allowed")
+        self.assertEqual((screen.seen, parts["model"].calls), ([], []))
 
 
 class HappyPathTests(unittest.TestCase):

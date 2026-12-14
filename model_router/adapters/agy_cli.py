@@ -12,6 +12,7 @@ import shutil
 import signal
 import stat
 import subprocess
+from dataclasses import replace
 from pathlib import Path
 from typing import Mapping
 
@@ -87,7 +88,10 @@ class AgyCli:
         environ: Mapping[str, str],
         print_timeout: str = "10m",
         process_timeout_seconds: float = 660,
+        allows_internal: bool = False,
     ) -> None:
+        # Internal text may come only where the user's own setting says so (ADR open question 1); never by default.
+        self.destination = replace(AgyCli.destination, allows_internal=allows_internal)
         self._scratch = refuse_inside_repo(scratch, RefusalCode.LOG_UNWRITABLE, "scratch folder")
         self._env = {**build_child_env(environ, EXTRA_ENV), **NO_SELF_UPDATE}
         self._binary = binary if binary is not None else shutil.which("agy", path=self._env.get("PATH"))

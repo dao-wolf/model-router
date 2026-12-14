@@ -54,6 +54,14 @@ class AdapterCase(unittest.TestCase):
 
 
 class PortShapeTests(AdapterCase):
+    def test_it_takes_no_internal_text_unless_the_users_setting_says_so(self):
+        self.assertFalse(self.adapter().destination.allows_internal)
+        self.assertFalse(AgyCli.destination.allows_internal)
+        on = self.adapter(allows_internal=True).destination
+        self.assertTrue(on.allows_internal)
+        self.assertEqual((on.vendor, on.plan, on.data_use), (AgyCli.destination.vendor, AgyCli.destination.plan, AgyCli.destination.data_use))
+        self.assertFalse(self.adapter().destination.allows_internal, "one adapter's setting does not leak into another")
+
     def test_it_describes_what_it_can_do_honestly(self):
         adapter = self.adapter()
         self.assertEqual(adapter.capabilities.runner_id, RUNNER_ID)

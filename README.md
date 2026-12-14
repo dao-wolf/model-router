@@ -2,11 +2,11 @@
 
 A small router that is meant to send one task to one or more AI models (for example Claude, Gemini, ChatGPT's Codex or a local model) by a routing policy: `Primary` with a fallback list, `EqualSplit` across plans, or `FanOut` to every listed model. Its purpose: more capability, spreading load and cost, and more capacity across models. Which models can be reached depends on each vendor's terms: see [`docs/terms-note.md`](docs/terms-note.md). The design record lists the planned adapters; one is built so far (Gemini, through Google's Antigravity CLI, `agy`). Claude would go through its own CLI and ChatGPT through the Codex CLI; neither is built, and each waits on its vendor's terms.
 
-Status: slice 2. One command sends one public text file to one outside model (Gemini, through its official command-line tool, at the model and effort level you choose) for code review, refuses anything else before any call, asks for your typed go, and logs the call without its text. `Primary` routing only, with no fallback: a failure stops and reports. Google's pages permit running the unmodified CLI in headless mode, through its supported interfaces; whether this router's use of it is within Google's terms is unresolved (see the terms note). More adapters (a local model, ChatGPT's Codex) and the other policies come in later slices.
+Status: slice 3. One command sends one text file (public, or internal where you allow it) to one outside model (Gemini, through its official command-line tool, at the model and effort level you choose) for code review, refuses anything else before any call, asks for your typed go, and logs the call without its text. `Primary` routing only, with no fallback: a failure stops and reports. Google's pages permit running the unmodified CLI in headless mode, through its supported interfaces; whether this router's use of it is within Google's terms is unresolved (see the terms note). More adapters (a local model, ChatGPT's Codex) and the other policies come in later slices.
 
 ## Rules
 - Built for one person's own use. Each CLI adapter runs the vendor's official, unmodified command-line tool on the user's own login (a local-model or gateway adapter, when built, follows its own rules). The code is licensed under Apache-2.0 (see [LICENSE](LICENSE)); the licence covers this code only, not the vendors' tools or terms, so read [`docs/terms-note.md`](docs/terms-note.md). The router never reads, stores or passes on a login token, no credential variable enters a tool's environment, and no keys go in this repo.
-- Deny by default: only text from a public zone, or a made-up trial text, may go to an outside model. (A destination that is configured to take internal text may also receive it; the default allows none. See ADR decision 5 and open question 1.)
+- Deny by default: only text from a public zone, or a made-up trial text, may go to an outside model. Internal text may go only to a runner your own `internal-text.json` lists, and only after your private deny-list finds none of its terms; the default allows none. Restricted text never goes. See ADR decision 5 and open question 1.
 - Every call that sends text to an outside model needs the user's typed go on a terminal: one go per call, or one go for a `doctor` list after every call in it is shown. An approval made in advance, for unattended use, is designed but not built (ADR open question 3).
 - Your zone map, logs and settings stay outside this repo and are passed in by configuration. `tests/fixtures/zone-map.example.json` is made up.
 
@@ -36,7 +36,14 @@ Choose a model with `--model` and how hard it thinks with `--effort`, both befor
 
 Each model is refused at each effort level until it has passed its own `doctor` check at that level. `doctor` with a list of `<model>-<effort>` names checks several at once: it shows every call first (two per name, only the router's own made-up texts, never a file), asks for one typed go, sends each call at most once, stops at the first quota or login message, and ends with one line per name. The second call, the switch test, invites the model to use tools; it passes only if a tool was tried and denied, so a model that just declines is not admitted. An `allowed-models.json` file (`{"version": 1, "models": [...]}`) narrows the list. The router tells `agy` not to update itself during its calls, so a new version arrives only when you update the tool.
 
-A diff to review must be saved as a file inside a folder your zone map lists as public. Anything else is refused before any call: restricted or internal text, unmapped or excluded folders, held-back names, paths outside the root, links that lead out, pasted text, a missing or unknown zone map.
+A diff to review must be saved as a file inside a folder your zone map lists as public (or internal, once you allow it: see below). Anything else is refused before any call: restricted text, internal text you have not allowed, unmapped or excluded folders, held-back names, paths outside the root, links that lead out, pasted text, a missing or unknown zone map.
+
+### Internal text (off by default)
+To let `agy` review files from private repos:
+1. Add a folder to your zone map as internal, for example `"internal": "internal"` under `folders`, and copy the files there.
+2. Create `internal-text.json` in your configuration folder: `{"version": 1, "runners": ["agy"], "denylist": "/absolute/path/to/privacy-denylist.txt"}`. Without `"denylist"`, the router looks where the privacy gate does (`MR_PRIVACY_DENYLIST`, then `~/.config/model-router/privacy-denylist.txt`).
+
+Before an internal file is sent, the router checks it against that deny-list with the privacy gate's own matching. Any hit, or a missing or empty list, refuses it before the go; the message says how many terms matched, never which, and no term is logged. The go screen shows `zone : internal`. Deleting `internal-text.json` turns it off again.
 
 ## Tests
 ```bash

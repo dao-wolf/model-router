@@ -1,6 +1,6 @@
 """Use case: send one task to one model, refusing before any call and logging each call.
 
-Order: read and zone-check -> allowed models and capabilities -> readiness -> the user's go ->
+Order: read and zone-check (internal text also against the deny-list) -> allowed models and capabilities -> readiness -> the user's go ->
 intent line -> the call -> outcome line. Nothing here names a vendor, harness or model.
 """
 from __future__ import annotations
@@ -15,7 +15,7 @@ from model_router.domain.permit import PermittedAssignment, permit
 from model_router.domain.readiness import ReadinessRecord, ReadinessStore, ReadinessWriteError, readiness_problem, version_problem
 from model_router.domain.routing import Primary, Run, Task, UseCase
 from model_router.domain.usage import CallRecord, Clock, Hasher, LogWriteError, UsageLog
-from model_router.domain.zones import PastedText, Refusal, RefusalCode, TrialText, ZonedText, ZoneSource
+from model_router.domain.zones import DenyListScreen, PastedText, Refusal, RefusalCode, TrialText, ZonedText, ZoneSource
 
 _STOPS_LATER_RUNS = {Outcome.RATE_LIMITED: "rate-limited", Outcome.LOGIN_EXPIRED: "login-expired"}
 
@@ -53,6 +53,7 @@ class RunTask:
         readiness: ReadinessStore,
         new_id: IdSource,
         fix_command: str,
+        screen: DenyListScreen | None = None,
     ) -> None:
         self._zones = zone_source
         self._model = model
@@ -64,6 +65,7 @@ class RunTask:
         self._readiness = readiness
         self._new_id = new_id
         self._fix = fix_command
+        self._screen = screen  # internal text is refused without one
 
     def with_approver(self, approver: Approver) -> "RunTask":
         """The same use case, asking a different approver."""
@@ -77,7 +79,7 @@ class RunTask:
         if not isinstance(source, TrialText):
             raise ValueError("only the router's own trial texts can be planned before their call")
         (assignment,) = policy.assign(Task(use_case=use_case, source=source))
-        permitted = permit(assignment, self._model.destination)
+        permitted = permit(assignment, self._model.destination, self._screen)
         check_dispatch(permitted.model, permitted.effort, len(permitted.prompt), self._allowed, self._model.capabilities)
         return self._go_request(permitted, policy)
 
@@ -100,7 +102,7 @@ class RunTask:
                 source = self._zones.read_zoned(source.path)
             run.task = Task(use_case=use_case, source=source)
             (assignment,) = policy.assign(run.task)
-            permitted = permit(assignment, self._model.destination)
+            permitted = permit(assignment, self._model.destination, self._screen)
             check_dispatch(permitted.model, permitted.effort, len(permitted.prompt), self._allowed, caps)
         except Refusal as refusal:
             return self._finish(run, permitted, policy, Outcome.REFUSED, refusal.code.value, f"refused: {refusal}")

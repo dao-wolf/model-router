@@ -56,6 +56,8 @@ class RefusalCode(Enum):
     LOG_UNWRITABLE = "log-unwritable"
     BAD_POLICY = "bad-policy"
     CONFIG_INVALID = "config-invalid"
+    DENY_LIST_HIT = "deny-list-hit"
+    NO_DENY_LIST = "no-deny-list"
 
 
 class Refusal(Exception):
@@ -216,6 +218,13 @@ class PastedText:
     """Text with no known origin. Pasted text has no zone, so outside models refuse it."""
 
     text: str
+
+
+class DenyListScreen(Protocol):
+    """Port: how many terms of the user's private deny-list a text holds. Never which: no term is returned, shown or
+    logged. Raises Refusal(NO_DENY_LIST) when there is no list it can use."""
+
+    def hits(self, text: str) -> int: ...
 
 
 class ZoneSource(Protocol):
