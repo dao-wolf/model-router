@@ -4,6 +4,8 @@ import os
 import pathlib
 import pwd
 import tempfile
+import subprocess
+import sys
 import unittest
 
 from tests import canary
@@ -61,6 +63,17 @@ class CanaryTests(unittest.TestCase):
         self.assertIn("/real/usage.jsonl, /real/readiness.json", message)
         self.assertIn("If you ran the router meanwhile, re-run the tests.", message)
         self.assertIn("Otherwise a test reached the real files: find it before trusting this run.", message)
+
+    def test_no_router_setting_from_the_callers_environment_reaches_the_tests(self):
+        """The set-up runs once on import, so it is imported afresh in a process whose environment has the settings."""
+        settings = ("MR_CONFIG_DIR", "MR_STATE_DIR", "MR_ZONE_MAP", "MR_AGY_SCRATCH", "MR_AGY", "MR_PRIVACY_DENYLIST")
+        environ = {**os.environ, **dict.fromkeys(settings, "/nonexistent/made-up")}
+        code = ("import sys; sys.path.insert(0, sys.argv[1]); import os, tests; "
+                "print(sorted(name for name in os.environ if name.startswith('MR_')))")
+        root = pathlib.Path(__file__).resolve().parent.parent
+        done = subprocess.run([sys.executable, "-I", "-B", "-c", code, str(root)], env=environ, capture_output=True,
+                              text=True, check=True)
+        self.assertEqual(done.stdout.strip(), "[]")
 
     def test_home_is_a_temporary_folder_while_the_tests_run(self):
         self.assertNotEqual(pathlib.Path(os.environ["HOME"]).resolve(), REAL_HOME.resolve())

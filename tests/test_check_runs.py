@@ -22,7 +22,7 @@ class PurposeValueTests(unittest.TestCase):
         self.assertEqual(MAX_PURPOSE_CHARS, 80)
         self.assertEqual(Purpose("x" * 80).text, "x" * 80)
         self.assertEqual(Purpose().text, "")
-        for bad in ("x" * 81, "two\nlines", "a\ttab", "an \x1b[31m escape", "a   line break", "a ‮ turn", " padded", "padded "):
+        for bad in ("x" * 81, "two\nlines", "a\ttab", "an \x1b[31m escape", "a \u2028 line break", "a \u202e turn", " padded", "padded "):
             with self.assertRaises(ValueError, msg=repr(bad)):
                 Purpose(bad)
 

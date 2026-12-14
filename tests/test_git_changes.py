@@ -262,24 +262,38 @@ class LimitsTests(RepoCase):
 
 
 class RepoConfigRunsNoProgramTests(RepoCase):
-    """A repository's own settings can name programs for git to run. Reading a change must run none of them."""
+    """A repository's own settings can name programs for git to run. Reading a change must run none of them. One setting
+    per test, each with its own marker and a plain git command that is seen to run it, so no setting hides another."""
 
-    def test_no_external_diff_textconv_or_monitor_runs(self):
+    def setUp(self):
+        super().setUp()
         write(self.repo / ".gitattributes", "*.py diff=example\n")
         git(self.repo, "add", ".gitattributes")
         git(self.repo, "commit", "-q", "-m", "made-up attributes")
         write(self.repo / "app.py", "line one\nline two BRANCH-CANARY-1001\nSTAGED-CANARY\n")
         git(self.repo, "add", "app.py")
-        marker = self.base / "ran.txt"
-        script = write(self.base / "tool.py", f"open({str(marker)!r}, 'a').write('ran\\n')\n")
-        command = f"{sys.executable} {script}"
-        for key in ("diff.external", "diff.example.textconv", "core.fsmonitor"):
-            git(self.repo, "config", key, command)
-        self.assertIn("BRANCH-CANARY-1001", self.source().read_change(str(self.repo), staged=False).text)
-        self.assertIn("STAGED-CANARY", self.source().read_change(str(self.repo), staged=True).text)
-        self.assertFalse(marker.exists(), "a program named in the repository's settings was run")
-        git(self.repo, "diff", "HEAD~1", "HEAD")  # control: a plain git diff does run them
-        self.assertTrue(marker.exists(), "the control did not run the program, so the test proves nothing")
+        self.marker = self.base / "ran.txt"
+        self.script = write(self.base / "tool.py", f"open({str(self.marker)!r}, 'a').write('ran\\n')\n")
+
+    def assert_not_run(self, setting, *control):
+        git(self.repo, "config", setting, f"{sys.executable} {self.script}")
+        for staged, expected in ((False, "BRANCH-CANARY-1001"), (True, "STAGED-CANARY")):
+            try:
+                text = self.source().read_change(str(self.repo), staged).text
+            finally:  # said first: a program that ran can also upset the reading, and that is not the point here
+                self.assertFalse(self.marker.exists(), f"the program named in {setting} was run")
+            self.assertIn(expected, text)
+        git(self.repo, *control)
+        self.assertTrue(self.marker.exists(), "the control did not run the program, so the test proves nothing")
+
+    def test_no_external_diff_runs(self):
+        self.assert_not_run("diff.external", "diff", "main", "HEAD")
+
+    def test_no_text_converter_runs(self):
+        self.assert_not_run("diff.example.textconv", "diff", "main", "HEAD")  # main to HEAD changes a *.py file
+
+    def test_no_file_system_monitor_runs(self):
+        self.assert_not_run("core.fsmonitor", "status")
 
 
 HELD_BACK = "example-needs-review"  # the fixture zone map's held-back name
@@ -325,6 +339,11 @@ class HeldBackInAChangeTests(ChangedFileCase):
         git(self.repo, "commit", "-q", "-m", "made-up rename")
         self.assertIs(self.public_refusal(), RefusalCode.HELD_BACK_NAME)
 
+    def test_renaming_a_file_to_a_held_back_name_is_refused(self):
+        self.on_main("plain.md", "made-up line\n" * 5)
+        git(self.repo, "mv", "plain.md", f"{HELD_BACK}.md")
+        self.assertIs(self.public_refusal(staged=True), RefusalCode.HELD_BACK_NAME)
+
     def test_a_held_back_name_in_the_repositorys_own_folders_is_refused(self):
         worktree = self.repo / ".claude" / HELD_BACK
         git(self.repo, "worktree", "add", "-q", "-b", "example-wt", str(worktree), "feature")
@@ -349,6 +368,21 @@ class FrontMatterInAChangeTests(ChangedFileCase):
         self.assertIs(self.public_refusal(), RefusalCode.FRONT_MATTER_RESTRICTED)
         git(self.repo, "rm", "-q", "notes.md")
         git(self.repo, "commit", "-q", "-m", "made-up removal")
+        self.assertIs(self.public_refusal(), RefusalCode.FRONT_MATTER_RESTRICTED)
+
+    def test_a_restricted_file_renamed_among_other_changes_is_refused(self):
+        self.on_main("notes.md", RESTRICTED_NOTE)
+        git(self.repo, "mv", "notes.md", "plain.md")
+        commit(self.repo, "zz-other.md", "made-up line\n")  # a second file: a rename read as one entry would misread it
+        self.assertIs(self.public_refusal(), RefusalCode.FRONT_MATTER_RESTRICTED)
+
+    def test_a_file_that_becomes_a_link_has_the_links_content_checked(self):
+        self.on_main("notes.md", "made-up line\n")
+        holder = write(self.base / "target.txt", RESTRICTED_NOTE)  # a link's content is its target, any text at all
+        blob = git(self.repo, "hash-object", "-w", str(holder)).strip()
+        git(self.repo, "update-index", "--cacheinfo", f"120000,{blob},notes.md")
+        self.assertIs(self.public_refusal(staged=True), RefusalCode.FRONT_MATTER_RESTRICTED)
+        git(self.repo, "commit", "-q", "-m", "made-up link")
         self.assertIs(self.public_refusal(), RefusalCode.FRONT_MATTER_RESTRICTED)
 
     def test_front_matter_is_read_from_git_and_not_from_the_working_folder(self):
