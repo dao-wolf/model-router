@@ -1,5 +1,5 @@
 """The test canary: the tests run with HOME in a temporary folder, and the run fails if the router's real usage log or
-readiness record changed size while the tests ran."""
+readiness record changed (size or modification time) while the tests ran."""
 import os
 import pathlib
 import pwd
@@ -24,25 +24,42 @@ class CanaryTests(unittest.TestCase):
     def test_a_file_that_grows_is_reported(self):
         path = self.base / "usage.jsonl"
         path.write_text("one line\n")
-        before = canary.sizes([path])
+        before = canary.readings([path])
         with open(path, "a") as handle:
             handle.write("another line\n")
-        self.assertEqual(canary.changed(before, canary.sizes([path])), [str(path)])
+        self.assertEqual(canary.changed(before, canary.readings([path])), [str(path)])
 
     def test_a_file_that_appears_or_goes_away_is_reported(self):
         path = self.base / "readiness.json"
-        before = canary.sizes([path])
+        before = canary.readings([path])
         path.write_text("{}")
-        self.assertEqual(canary.changed(before, canary.sizes([path])), [str(path)])
-        after = canary.sizes([path])
+        self.assertEqual(canary.changed(before, canary.readings([path])), [str(path)])
+        after = canary.readings([path])
         path.unlink()
-        self.assertEqual(canary.changed(after, canary.sizes([path])), [str(path)])
+        self.assertEqual(canary.changed(after, canary.readings([path])), [str(path)])
 
     def test_files_that_did_not_change_are_not_reported(self):
         path = self.base / "usage.jsonl"
         path.write_text("same\n")
         missing = self.base / "never-there.json"
-        self.assertEqual(canary.changed(canary.sizes([path, missing]), canary.sizes([path, missing])), [])
+        self.assertEqual(canary.changed(canary.readings([path, missing]), canary.readings([path, missing])), [])
+
+    def test_a_rewrite_of_the_same_size_with_a_different_modification_time_is_reported(self):
+        path = self.base / "readiness.json"
+        path.write_text('{"a": 1}')
+        os.utime(path, ns=(1_000_000_000_000_000_000, 1_000_000_000_000_000_000))
+        before = canary.readings([path])
+        path.write_text('{"a": 2}')
+        self.assertEqual(path.stat().st_size, len('{"a": 1}'))
+        os.utime(path, ns=(1_000_000_000_000_000_001, 1_000_000_000_000_000_001))
+        self.assertEqual(canary.changed(before, canary.readings([path])), [str(path)])
+
+    def test_the_alarm_names_the_count_and_paths_and_both_possible_causes(self):
+        message = canary.alarm_message(["/real/usage.jsonl", "/real/readiness.json"])
+        self.assertIn("CANARY: 2 real router state file(s) changed during the tests (size or modification time)", message)
+        self.assertIn("/real/usage.jsonl, /real/readiness.json", message)
+        self.assertIn("If you ran the router meanwhile, re-run the tests.", message)
+        self.assertIn("Otherwise a test reached the real files: find it before trusting this run.", message)
 
     def test_home_is_a_temporary_folder_while_the_tests_run(self):
         self.assertNotEqual(pathlib.Path(os.environ["HOME"]).resolve(), REAL_HOME.resolve())

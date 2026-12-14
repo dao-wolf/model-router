@@ -59,6 +59,7 @@ class RefusalCode(Enum):
     DENY_LIST_HIT = "deny-list-hit"
     SECRET_FOUND = "secret-found"
     NO_DENY_LIST = "no-deny-list"
+    END_MARKER_IN_TEXT = "end-marker-in-text"
 
 
 class Refusal(Exception):

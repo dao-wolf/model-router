@@ -1,6 +1,13 @@
 # ADR 0001: Founding decisions for the model router
 
-**Status: accepted. Revision 11, 14 Dec 2026 (UTC): five check types, a purpose on every run, and no fallback said plainly.** The zone map is configuration passed in at run time, never stored in this repo (decisions 5 and 10).
+**Status: accepted. Revision 12, 14 Dec 2026 (UTC): look-alike text no longer hides a deny-list term, and a purpose is printable ASCII.** The zone map is configuration passed in at run time, never stored in this repo (decisions 5 and 10).
+
+Revision 12 changes, each from a review of revision 11:
+- The deny-list screen folds both the list and the text the same way before matching: NFKD normalisation, combining marks and format characters dropped, case folded, every space separator made a plain space. An accented or full-width letter, an invisible mark or a no-break space no longer hides a term, in internal text or in a purpose. This is done in `DenyListFile` only; the privacy gate's own scan of this repo is unchanged. Known limit: Cyrillic or Greek look-alike letters (for example Cyrillic a, U+0430, for Latin a) are different letters and are not caught in file text.
+- A purpose is at most 80 characters of printable ASCII (letters, digits, spaces and punctuation). That one rule shuts out look-alike letters, invisible and private-use characters and line breaks. A refusal gives counts, never the purpose.
+- A text holding a line that is exactly the end marker (`--- END TEXT ---`) is refused before the go (`end-marker-in-text`), because the prompt's frame would close early. A line that only holds the marker with other characters (a leading space, a diff's `+`) is not refused.
+- A model's reply printed to the terminal loses format characters (for example bidirectional overrides and zero-width characters) as well as control characters.
+- The test canary compares size and modification time, and its alarm says to re-run the tests if the router was used meanwhile.
 
 Revision 11 changes:
 - Five check types, each a use case: `adversarial-check`, `design-review`, `red-team`, `six-hats` (the six thinking hats) and `threat-model` (risk and threat model). Each instruction is a text file in `model_router/instructions/`, the one place it is written. `instruction <type>` prints it exactly as it is sent, so the caller can give the same words to another model beside the router's run, for example Claude in the caller's own session; the router does not run that side. A prompt is the instruction, a blank line, then the text between the lines `--- BEGIN TEXT ---` and `--- END TEXT ---`. A file is read only for a name on the closed list, and refused if it is empty, over 4,000 characters, not plain text, or holds either framing line.
@@ -123,7 +130,7 @@ Slice 1 implements invariants 1 to 5 and 8 to 11, and the one-outcome and intent
 2. Internal text to a destination that isn't allowed gets a `Refusal`.
 3. `Primary` names one model and, by design, an optional ordered fallback list. In slice 1 the list must be empty, and the code refuses any other; which outcomes will trigger a fallback is for a later slice to decide, and each fallback will be its own assignment with its own zone check and go. `EqualSplit` and `FanOut` name two or more distinct models.
 4. `ToolsOff` is always set. A reply with any event outside the adapter's allowed list, including an unknown event type, becomes a `VoidReply` and is discarded.
-5. A `CallRecord` always has a model and token counts, or an explicit `unknown` (always `unknown` on an intent line, which is written before the call). It never holds the text. Both the intent line and the outcome line are `CallRecord`s; the field `phase` tells them apart. Its one field of words is the user's `Purpose`, at most 80 characters on one line, written only after it passed the key, token and deny-list checks (revision 11).
+5. A `CallRecord` always has a model and token counts, or an explicit `unknown` (always `unknown` on an intent line, which is written before the call). It never holds the text. Both the intent line and the outcome line are `CallRecord`s; the field `phase` tells them apart. Its one field of words is the user's `Purpose`, at most 80 characters of printable ASCII, written only after it passed the key, token and deny-list checks (revisions 11 and 12).
 6. A `BlindedReply` carries no author.
 7. Running the same task twice gives the same `Assignment` under `Primary` and `FanOut`, and the next one in turn under `EqualSplit`, with the turn kept in the log so a crash doesn't skip or repeat a model.
 8. An assignment to a model outside `AllowedModels`, or asking for something its `RunnerCapabilities` lack (for example tools off on a CLI that can't turn them off), is refused before dispatch.

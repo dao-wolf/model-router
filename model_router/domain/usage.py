@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import json
 import re
-import unicodedata
 from dataclasses import dataclass
 from typing import Protocol
 
@@ -13,15 +12,18 @@ from model_router.domain.models import Usage
 _PLAIN = re.compile(r"[A-Za-z0-9._:+-]{0,80}")
 _PHASES = ("intent", "outcome")
 MAX_PURPOSE_CHARS = 80
-# Control and format characters, and line or paragraph breaks: none may be in a purpose.
-_NOT_IN_A_LINE = frozenset({"Cc", "Cf", "Co", "Cs", "Zl", "Zp"})
+# Printable ASCII only: letters, digits, spaces and punctuation. One rule shuts out look-alike letters (which a
+# deny-list cannot match), invisible and private-use characters, line breaks, and code points that make a short
+# label long.
+_PRINTABLE_ASCII = frozenset(chr(code) for code in range(0x20, 0x7F))
 
 
 @dataclass(frozen=True)
 class Purpose:
-    """A short label the user gives a run: what it is for. One line of at most 80 characters, with no control
-    characters. It is kept only in the local usage log and is never sent to a model. Before a run uses it, it passes
-    the same screens as internal text (key or token shapes, then the private deny-list). An error never repeats it."""
+    """A short label the user gives a run: what it is for. At most 80 characters of printable ASCII, with no spaces
+    around it. It is kept only in the local usage log and is never sent to a model. Before a run uses it, it passes
+    the same screens as internal text (key or token shapes, then the private deny-list). An error never repeats it:
+    it gives counts only."""
 
     text: str = ""
 
@@ -30,8 +32,12 @@ class Purpose:
             raise ValueError("a purpose is text")
         if len(self.text) > MAX_PURPOSE_CHARS:
             raise ValueError(f"a purpose is at most {MAX_PURPOSE_CHARS} characters, and this one has {len(self.text)}")
-        if self.text != self.text.strip() or any(unicodedata.category(ch) in _NOT_IN_A_LINE for ch in self.text):
-            raise ValueError("a purpose is one line of plain text, with no control characters and no spaces around it")
+        others = sum(1 for ch in self.text if ch not in _PRINTABLE_ASCII)
+        if others:
+            raise ValueError(f"a purpose is printable ASCII only (letters, digits, spaces and punctuation), and this one "
+                             f"has {others} other characters")
+        if self.text != self.text.strip():
+            raise ValueError("a purpose has no spaces before or after it")
 
     @classmethod
     def given(cls, typed: str) -> "Purpose":

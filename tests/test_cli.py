@@ -99,6 +99,16 @@ class DoctorAndReviewTests(CliCase):
         self.assertNotIn("\x07", out)
         self.assertIn("red", out)
 
+    def test_format_characters_in_a_reply_are_dropped_too(self):
+        self.doctor()
+        reply = "1. \u202edesrever\u202c made-up \u2066isolate\u2069 zero\u200bwidth defect\n"
+        self.sequence([READY_STREAM, SWITCH_STREAM, fx.good_stream(reply, model=VARIANT)])
+        code, out, err = self.run_main("review", str(self.public))
+        self.assertEqual(code, 0, err)
+        for hidden in ("\u202e", "\u202c", "\u2066", "\u2069", "\u200b"):
+            self.assertNotIn(hidden, out)
+        self.assertIn("zerowidth defect", out)
+
     def test_the_go_screen_names_where_the_text_is_going(self):
         self.doctor()
         _, _, err = self.run_main("review", str(self.public))
@@ -397,6 +407,7 @@ class CheckCommandTests(CliCase):
         self.assertTrue(prompt.startswith(load_check_type("red-team").instruction + "\n\n" + TEXT_BEGIN + "\n"))
         for fragment in ("use case    : red-team", f"purpose     : {LABEL}", "effort      : xhigh"):
             self.assertIn(fragment, err)
+        self.assertNotIn(LABEL, (self.bin / "last-call.json").read_text(), "the purpose never reaches the runner")
 
     def test_every_call_is_logged_with_model_effort_check_type_and_purpose_but_no_text(self):
         self.neon_ready(fx.good_stream("1. a made-up finding\n", model=NEON_XHIGH))

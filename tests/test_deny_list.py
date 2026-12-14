@@ -62,6 +62,86 @@ class DenyListFileTests(unittest.TestCase):
             self.assertNotIn("Sam", str(self.refused(DenyListFile(self.path))))
 
 
+class LookAlikeTextTests(unittest.TestCase):
+    """Look-alike text must not slip past the screen. Made-up words only; non-ASCII characters are written as escapes."""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.path = pathlib.Path(self._tmp.name) / "denylist.txt"
+        self.screen = self.screen_for("Zephyrine Quolt\nquoltbridge\n")
+
+
+    def test_a_term_written_with_an_unusual_space_keeps_the_whole_word_rule(self):
+        # U+1680 has no plain-space form under NFKD. Unless it becomes a plain space, the gate reads the term as
+        # holding punctuation and matches it inside longer words.
+        screen = self.screen_for("Zephyrine\u1680Quolt\n")
+        self.assertEqual(screen.hits("a zephyrine quolt here"), 1)
+        self.assertEqual(screen.hits("prezephyrine quolting"), 0)
+    def screen_for(self, list_text):
+        self.path.write_text(list_text, encoding="utf-8")
+        return DenyListFile(self.path)
+
+    def test_plain_text_counts_as_before(self):
+        self.assertEqual(self.screen.hits("Zephyrine Quolt"), 1)
+        self.assertEqual(self.screen.hits("nothing here"), 0)
+
+    def test_an_accented_letter_still_counts(self):
+        self.assertEqual(self.screen.hits("Zephyrin\u00e9 Quolt"), 1)
+        self.assertEqual(self.screen.hits("qu\u00f4ltbridge"), 1)
+
+    def test_a_full_width_letter_still_counts(self):
+        self.assertEqual(self.screen.hits("\uff3aephyrine Quolt"), 1)
+        self.assertEqual(self.screen.hits("quolt\uff42ridge"), 1)
+
+    def test_an_invisible_combining_grapheme_joiner_still_counts(self):
+        self.assertEqual(self.screen.hits("quolt\u034fbridge"), 1)
+
+    def test_a_zero_width_space_inside_a_word_still_counts(self):
+        self.assertEqual(self.screen.hits("quolt\u200bbridge"), 1)
+
+    def test_a_no_break_space_between_words_still_counts(self):
+        self.assertEqual(self.screen.hits("Zephyrine\u00a0Quolt"), 1)
+
+    def test_upper_case_still_counts(self):
+        self.assertEqual(self.screen.hits("ZEPHYRINE QUOLT and QUOLTBRIDGE"), 2)
+
+    def test_a_term_written_with_an_accent_in_the_list_matches_plain_text(self):
+        screen = self.screen_for("Zephyrin\u00e9 Quolt\n")
+        self.assertEqual(screen.hits("Zephyrine Quolt"), 1)
+
+    def test_a_term_with_look_alike_marks_in_the_list_matches_plain_text(self):
+        screen = self.screen_for("quolt\u200bbridge\n")
+        self.assertEqual(screen.hits("quoltbridge"), 1)
+
+    def test_known_limit_a_cyrillic_look_alike_letter_is_not_caught(self):
+        """Cyrillic and Greek look-alikes are different letters, not a variant of a Latin one. This pins the known
+        limit for file text and purposes; if it is ever fixed, this test is to be changed on purpose."""
+        self.assertEqual(self.screen.hits("quoltbridge"), 1)
+        self.assertEqual(self.screen.hits("qu\u043eltbridge"), 0, "Cyrillic o, U+043E")
+        self.assertEqual(self.screen.hits("Zephyrine Quolt".replace("e", "\u0435")), 0, "Cyrillic e, U+0435")
+
+    def test_a_line_break_between_a_terms_words_still_matches_as_the_gate_expects(self):
+        # The gate lets a run of spaces, hyphens, underscores and line breaks between a term's words match.
+        self.assertEqual(self.screen.hits("Zephyrine\nQuolt"), 1)
+        self.assertEqual(self.screen.hits("Zephyrine\r\n  Quolt"), 1)
+
+    def test_a_line_break_in_the_list_still_separates_terms(self):
+        # If the fold turned the list's line breaks into spaces, the two terms would become one and match nothing here.
+        self.assertEqual(self.screen.hits("Zephyrine Quolt and quoltbridge"), 2)
+        self.assertEqual(self.screen.hits("quoltbridge only"), 1)
+
+    def test_a_line_break_in_the_text_still_separates_words(self):
+        # A term must not match across a line break where the gate would not: whole-word rules still apply.
+        self.assertEqual(self.screen.hits("quolt\nbridge"), 0)
+        self.assertEqual(self.screen.hits("see\nquoltbridge\nnow"), 1)
+
+    def test_a_comment_line_stays_a_comment(self):
+        screen = self.screen_for("# Zephyrine Quolt\nquoltbridge\n")
+        self.assertEqual(screen.hits("Zephyrine Quolt"), 0)
+        self.assertEqual(screen.hits("quoltbridge"), 1)
+
+
 class SecretShapeTests(unittest.TestCase):
     """Built at run time, as the privacy gate's own tests do, so this file holds no secret shape."""
 

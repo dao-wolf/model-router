@@ -45,7 +45,9 @@ python3 -I -B scripts/mr.py instruction red-team              # the instruction,
 
 The check types are `adversarial-check`, `design-review`, `red-team`, `six-hats` and `threat-model`. Each instruction is a text file in [`model_router/instructions/`](model_router/instructions/). `instruction <type>` prints it, so you can give another model (Claude, say) the very same words beside the router's run: the router sends the instruction, a blank line, then the text between a line `--- BEGIN TEXT ---` and a line `--- END TEXT ---`.
 
-`--purpose` says what the run is for, in one line of at most 80 characters. `check` needs one; `review` takes one. It goes into your local usage log on both lines of the call, and is never sent to the model. Before anything else, it gets the same checks as internal text: key or token shapes, then your private deny-list. So a purpose needs a deny-list: `MR_PRIVACY_DENYLIST`, `~/.config/model-router/privacy-denylist.txt`, or a `"denylist"` path in `internal-text.json` (with `"runners": []` it turns no internal text on).
+`--purpose` says what the run is for, in at most 80 characters of printable ASCII (letters, digits, spaces and punctuation). `check` needs one; `review` takes one. It goes into your local usage log on both lines of the call, and is never sent to the model. Before anything else, it gets the same checks as internal text: key or token shapes, then your private deny-list. So a purpose needs a deny-list: `MR_PRIVACY_DENYLIST`, `~/.config/model-router/privacy-denylist.txt`, or a `"denylist"` path in `internal-text.json` (with `"runners": []` it turns no internal text on).
+
+The deny-list check folds accents, full-width letters, invisible marks and no-break spaces before matching, in file text and in a purpose. It does not catch Cyrillic or Greek look-alike letters in file text. A file holding a line that is exactly `--- END TEXT ---` is refused before the go, since it would close the prompt's frame early.
 
 There is no fallback. A quota or login message ends the run with one plain line: the model and effort asked for, that no other model or effort was tried, and the command to run once the allowance resets or you sign in again.
 
@@ -63,7 +65,7 @@ Before an internal file is sent, the router runs two of the privacy gate's own c
 python3 -I -B -m unittest discover -s tests -t .
 ```
 
-The tests make no live call. They move `HOME` to a temporary folder before any test runs, and a canary fails the run if your real usage log or readiness record (under `~/.local/state/model-router/`) changed size meanwhile.
+The tests make no live call. They move `HOME` to a temporary folder before any test runs, and a canary fails the run if your real usage log or readiness record (under `~/.local/state/model-router/`) changed size or modification time meanwhile. If you ran the router during the tests, re-run them.
 
 ## Privacy gate
 `scripts/privacy_gate.py` helps catch personal data before it reaches this public repo. It checks for email addresses, home paths and three secret shapes only (AWS access key ids, GitHub tokens and private-key headers; other vendors' keys are not recognised), plus an optional personal deny-list that lives outside the repo (`MR_PRIVACY_DENYLIST`, default `~/.config/model-router/privacy-denylist.txt`, one term per line). Run it with `python3 scripts/privacy_gate.py`, or `--generic-only` without a deny-list. `sh scripts/install-hooks.sh` installs a pre-commit and a commit-message hook that run it, and needs a deny-list; without one, use `sh scripts/install-hooks.sh --generic-only`. Client-side hooks can be skipped (`--no-verify`, merges and cherry-picks) and a fresh clone has none, so the gate is a safety net, not a guarantee.

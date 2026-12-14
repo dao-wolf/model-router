@@ -4,7 +4,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 
 from model_router.domain.models import Destination, Effort, ModelId
-from model_router.domain.routing import Assignment
+from model_router.domain.routing import TEXT_END, Assignment
 from model_router.domain.trial_texts import TRIAL_TEXTS
 from model_router.domain.zones import DenyListScreen, PastedText, Refusal, RefusalCode, TrialText, Zone, ZonedText
 
@@ -83,6 +83,11 @@ def permit(assignment: Assignment, destination: Destination, screen: DenyListScr
     if not isinstance(destination, Destination):
         raise Refusal(RefusalCode.UNKNOWN_DESTINATION, "the destination is not a known kind")
     zone = _zone_of(assignment.task.source)
+    if not isinstance(assignment.task.source, TrialText) and TEXT_END in assignment.task.source.text.splitlines():
+        # A line that is exactly the end marker would close the prompt's frame early, and what follows it would read
+        # as instructions. Refused, not rewritten: the text must reach the model as it is, or not at all.
+        raise Refusal(RefusalCode.END_MARKER_IN_TEXT,
+                      f"the text holds a line that is exactly the end marker ({TEXT_END}), so the prompt would close early; nothing was sent")
     if zone is Zone.RESTRICTED:
         raise Refusal(RefusalCode.RESTRICTED_ZONE, "restricted text never goes to an outside model")
     if zone is Zone.INTERNAL:

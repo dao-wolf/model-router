@@ -33,8 +33,9 @@ EXIT_OK, EXIT_NOT_SENT, EXIT_FAILED = 0, 2, 3
 
 
 def _printable(text: str) -> str:
-    """Drop control characters (terminal escape sequences) from a model's reply before it reaches the terminal."""
-    return "".join(ch for ch in text if ch in "\n\t" or unicodedata.category(ch) != "Cc")
+    """Drop control characters (terminal escape sequences) and format characters (for example bidirectional overrides
+    and zero-width characters) from a model's reply before it reaches the terminal. Line breaks and tabs stay."""
+    return "".join(ch for ch in text if ch in "\n\t" or unicodedata.category(ch) not in ("Cc", "Cf"))
 
 
 def _parser() -> argparse.ArgumentParser:
